@@ -150,6 +150,17 @@ Key constants:
 - `kFrameSwitchRefresh (0x0D)`: zero-payload command that reuses the switch
   token chain and forces a full switch-state reply
 
+`kAdminGiProgram (0x0D)` inside `kFrameAdmin`, since 0.5.9: the color program
+of one GI string for custom games (effect default/static/cycle/fade, period,
+1-4 RGB colors). The one admin command that is runtime: broadcast with boardId
+`kNoBoard`, never answered, gated on the session epoch like a trigger. Core 0
+hands it to core 1 as a run of board-internal `CONFIG_TOPIC_GI_PROGRAM` config
+events; `CombinedGiAndLightMatrixWS2812FXDevice` renders it on the string's GI
+LEDs and keeps multiplying with the GI level from the output frame. The same
+program again does not restart it. Color math in `GiProgramColorAt()`, covered
+by `test/test_gi_program` and the conformance suite. Requires a GI string to be
+one LED segment.
+
 Flags: `kFlagKeyframe = 0x10`, `kFlagDelta = 0x20`, `kFlagError = 0x80`.
 `kFlagDelta` is defined but unused — all state transfer is full-snapshot.
 

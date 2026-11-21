@@ -140,6 +140,7 @@ class EffectsController : public EventListener {
       const EffectContainer* candidate) const;
   void resumeSuspendedEffects();
   void clearConfiguredEffects();
+  void handleGiProgram(ConfigEvent* event);
 
   int readBoardId() const {
     delay(2);
@@ -194,6 +195,8 @@ class EffectsController : public EventListener {
   uint32_t config_payloads[3] = {0};
   WS2812FXEffect* ws1812Effect = nullptr;
   WavePWMEffect* pwmEffect = nullptr;
+  // A GI program being assembled from its CONFIG_TOPIC_GI_PROGRAM run.
+  ppuc::v2::GiProgram pendingGiPrograms[NUM_GI_STRINGS];
 
   unsigned long ws2812UpdateInterval = 0;
   unsigned long brightnessUpdateInterval = 0;

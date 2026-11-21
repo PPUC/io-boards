@@ -686,6 +686,21 @@ bool EventDispatcher::processV2Frame(const byte* frame, size_t payloadBytes) {
     ppuc::v2::ReadAdminPayload(&frame[payloadOffset], command, targetBoard,
                                data);
 
+    // The one runtime command in the envelope: see kAdminGiProgram. It is
+    // never answered, so it may be broadcast, and it belongs to the session
+    // like a trigger does.
+    if (command == ppuc::v2::kAdminGiProgram) {
+      if ((targetBoard == board || targetBoard == ppuc::v2::kNoBoard) &&
+          runtimeConfigValid && incomingEpoch == currentEpoch) {
+        ppuc::v2::GiProgram program;
+        ppuc::v2::ReadGiProgram(&frame[payloadOffset], program);
+        if (ppuc::v2::IsValidGiProgram(program)) {
+          forwardGiProgram(program);
+        }
+      }
+      return true;
+    }
+
     // Answer only when addressed. Administration happens outside the switch
     // chain, so there is no token deciding who may transmit; a broadcast query
     // would put every board on the wire at once.
@@ -805,6 +820,26 @@ bool EventDispatcher::processV2Frame(const byte* frame, size_t payloadBytes) {
   }
 
   return true;
+}
+
+// Core 1 renders the LEDs, and the cross-core link carries small fixed records,
+// so a program crosses as a short run of board-internal config events under
+// CONFIG_TOPIC_GI_PROGRAM: the colors first, then the header, which is what
+// applies it. The config queue is FIFO with one consumer, so the run arrives in
+// order and whole.
+void EventDispatcher::forwardGiProgram(const ppuc::v2::GiProgram &program) {
+  for (uint8_t i = 0; i < ppuc::v2::kGiProgramMaxColors; ++i) {
+    callListeners(
+        new ConfigEvent(board, CONFIG_TOPIC_GI_PROGRAM, program.string,
+                        GI_PROGRAM_KEY_COLOR_1 + i, program.colors[i]),
+        true);
+  }
+  callListeners(
+      new ConfigEvent(board, CONFIG_TOPIC_GI_PROGRAM, program.string,
+                      GI_PROGRAM_KEY_APPLY,
+                      GiProgramPackHeader(program.effect, program.colorCount,
+                                          program.periodMs)),
+      true);
 }
 
 void EventDispatcher::sendConfigAckFrame(uint8_t boardId, uint8_t topic,
@@ -1315,6 +1350,9 @@ bool EventDispatcher::handleV2AdminFrame() {
       break;
     case ppuc::v2::kAdminDiagnosticsReport:
       bodyBytes = ppuc::v2::kDiagnosticsBodyBytes;
+      break;
+    case ppuc::v2::kAdminGiProgram:
+      bodyBytes = ppuc::v2::kGiProgramBodyBytes;
       break;
     case ppuc::v2::kAdminUpdateChunk: {
       // Two stage: the head carries the length of the data that follows it.

@@ -75,6 +75,10 @@
 // stopSwitches are both config-time, and de-asserting the game-on solenoid kills
 // the ball-recovery coils too.
 #define CONFIG_TOPIC_TILT_SWITCH 117              // "u"
+// Board-internal, never in a kFrameConfig from the host: carries a
+// kAdminGiProgram from core 0, which reads the bus, to core 1, which drives the
+// LEDs. Index is the GI string, key one of GI_PROGRAM_KEY_*.
+#define CONFIG_TOPIC_GI_PROGRAM 118               // "v"
 #define CONFIG_TOPIC_SWITCH_MATRIX 120            // "x"
 #define CONFIG_TOPIC_SWITCH_CHAIN 121             // "y"
 
@@ -153,6 +157,19 @@ inline bool FastSwitchOutputHolds(uint16_t maxPulseTime,
 #define PWM_TYPE_LAMP 3      // Lamp
 #define PWM_TYPE_MOTOR 4     // Motor
 #define PWM_TYPE_SHAKER 5    // Shaker
+
+// Keys under CONFIG_TOPIC_GI_PROGRAM. The colors come first; APPLY carries
+// effect, color count and period (GiProgramPackHeader) and makes the program
+// take effect.
+#define GI_PROGRAM_KEY_APPLY 0
+#define GI_PROGRAM_KEY_COLOR_1 1
+
+inline uint32_t GiProgramPackHeader(uint8_t effect, uint8_t colorCount,
+                                    uint16_t periodMs) {
+  return static_cast<uint32_t>(effect) |
+         (static_cast<uint32_t>(colorCount) << 8) |
+         (static_cast<uint32_t>(periodMs) << 16);
+}
 
 #define LED_TYPE_GI 1       // GI
 #define LED_TYPE_FLASHER 2  // Flasher

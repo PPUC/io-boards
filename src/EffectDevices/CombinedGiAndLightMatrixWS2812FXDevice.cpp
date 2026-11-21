@@ -53,7 +53,8 @@ void CombinedGiAndLightMatrixWS2812FXDevice::handleEvent(Event* event) {
             (targetGIBrightness[giIndex] > giBrightness && msAfterGlow == 0)) {
           for (auto& led : getGILEDsByNumber(giStringNumber)) {
             ws2812FX->setPixelColor(
-                led->position, getDimmedPixelColor(led->color, giBrightness));
+                led->position,
+                getDimmedPixelColor(giColor(giIndex, led), giBrightness));
             needsShow = true;
           }
         } else {
@@ -168,8 +169,9 @@ void CombinedGiAndLightMatrixWS2812FXDevice::updateAfterGlow() {
         }
       }
 
-      ws2812FX->setPixelColor(led->position,
-                              getDimmedPixelColor(led->color, glowBrightness));
+      ws2812FX->setPixelColor(
+          led->position,
+          getDimmedPixelColor(giColor(giIndex, led), glowBrightness));
       needsShow = true;
     }
   }
@@ -199,6 +201,52 @@ void CombinedGiAndLightMatrixWS2812FXDevice::updateAfterGlow() {
     if (led->heatUp > 0 || led->afterGlow > 0) {
       ws2812FX->setPixelColor(led->position,
                               getDimmedPixelColor(led->color, glowBrightness));
+      needsShow = true;
+    }
+  }
+}
+
+void CombinedGiAndLightMatrixWS2812FXDevice::setGiProgram(
+    const ppuc::v2::GiProgram& program) {
+  if (program.string < 1 || program.string > NUM_GI_STRINGS) {
+    return;
+  }
+  GiProgramState& state = giPrograms[program.string - 1];
+  if (state.program == program) {
+    return;
+  }
+  state.program = program;
+  state.startedMs = millis();
+  state.color = ppuc::v2::GiProgramColorAt(program, 0);
+  state.repaint = true;
+}
+
+void CombinedGiAndLightMatrixWS2812FXDevice::updateGiPrograms() {
+  const uint32_t now = millis();
+  for (uint8_t giIndex = 0; giIndex < NUM_GI_STRINGS; giIndex++) {
+    GiProgramState& state = giPrograms[giIndex];
+    if (ppuc::v2::GiProgramIsAnimated(state.program)) {
+      const uint32_t color =
+          ppuc::v2::GiProgramColorAt(state.program, now - state.startedMs);
+      if (color != state.color) {
+        state.color = color;
+        state.repaint = true;
+      }
+    }
+    // An effect owns the strip while it runs, as it does for brightness
+    // changes. The repaint waits for it.
+    if (!state.repaint || effectRunning) {
+      continue;
+    }
+    state.repaint = false;
+    for (auto& led : getGILEDsByNumber(giIndex + 1)) {
+      // Heat-up and afterglow repaint these themselves, in the new color.
+      if (led->heatUp > 0 || led->afterGlow > 0) {
+        continue;
+      }
+      ws2812FX->setPixelColor(led->position,
+                              getDimmedPixelColor(giColor(giIndex, led),
+                                                  targetGIBrightness[giIndex]));
       needsShow = true;
     }
   }

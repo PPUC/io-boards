@@ -113,6 +113,7 @@ class EventDispatcher {
   bool handleV2AdminFrame();
   size_t getV2PayloadBytes(ppuc::v2::FrameType frameType);
   bool processV2Frame(const byte* frame, size_t payloadBytes);
+  void forwardGiProgram(const ppuc::v2::GiProgram& program);
   void sendConfigAckFrame(uint8_t boardId, uint8_t topic, uint8_t index,
                           uint8_t key, uint8_t status);
   void sendSwitchStateFrame(byte nextBoard);

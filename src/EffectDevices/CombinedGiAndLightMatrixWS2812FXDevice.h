@@ -98,6 +98,7 @@
 #include "../EventDispatcher/EventDispatcher.h"
 #include "../EventDispatcher/EventListener.h"
 #include "../PPUC.h"
+#include "../PPUCProtocolV2.h"
 #include "WS2812FXDevice.h"
 
 // Number of WPC GI strings
@@ -208,6 +209,13 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
   std::vector<LED>& getFlasherLEDs() { return flasherLEDs; }
 
   uint32_t getDimmedPixelColor(uint32_t color, uint8_t brightness);
+  // The color program of one GI string, see ppuc::v2::kAdminGiProgram. The
+  // same program again leaves the running one alone, so a repeat does not
+  // restart a fade.
+  void setGiProgram(const ppuc::v2::GiProgram& program);
+  // Repaints the GI strings whose program changed or animates. Called from the
+  // effects loop, before updateAfterGlow().
+  void updateGiPrograms();
   void setHeatUp();
   void setAfterGlow();
   void setHeatUp(int ms);
@@ -229,6 +237,24 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
 
   uint8_t sourceGIBrightness[NUM_GI_STRINGS] = {0};
   uint8_t targetGIBrightness[NUM_GI_STRINGS] = {0};
+
+  struct GiProgramState {
+    ppuc::v2::GiProgram program;  // effect kGiEffectDefault: configured colors
+    uint32_t startedMs = 0;
+    uint32_t color = 0;  // what the program shows now, 0x00RRGGBB
+    bool repaint = false;
+  };
+  GiProgramState giPrograms[NUM_GI_STRINGS];
+
+  // The color a GI LED shows at full brightness: its configured color, or its
+  // string's program color.
+  uint32_t giColor(uint8_t giIndex, const LED* led) const {
+    if (giIndex >= NUM_GI_STRINGS ||
+        giPrograms[giIndex].program.effect == ppuc::v2::kGiEffectDefault) {
+      return led->color;
+    }
+    return giPrograms[giIndex].color;
+  }
 
   void intializeNewLEDState(LED* led, bool on);
   void updateOrAppendLed(std::vector<LED>& leds, uint8_t number, uint16_t led,

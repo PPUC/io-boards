@@ -83,6 +83,10 @@ enum AdminCommand : uint8_t {
   kAdminStatsReport = 0x0A,    // board -> host: transport counters
   kAdminDiagnosticsQuery = 0x0B,   // host -> board: ask for the board's diagnostics
   kAdminDiagnosticsReport = 0x0C,  // board -> host: kDiagnosticsFieldCount counters
+  // host -> boards: the color program of one GI string. Not administration but
+  // runtime, and the one admin command that is gated on the session and may be
+  // broadcast (boardId kNoBoard). Never answered. Since firmware 0.5.9.
+  kAdminGiProgram = 0x0D,
 };
 
 // Why a board refused, or how an update ended. Reported rather than inferred
@@ -909,6 +913,152 @@ inline void ReadDiagnosticsReport(const uint8_t* payload,
   for (size_t i = 0; i < kDiagnosticsFieldCount; ++i) {
     values[i] = ReadU32(&payload[kAdminPrefixBytes + i * 4]);
   }
+}
+
+// --- GI color programs ------------------------------------------------------
+//
+// The output frame carries a GI string's brightness, 0-8, and nothing else; the
+// color of its LEDs is configuration. A custom game gives a mode a color, and
+// while the mode runs the GI takes it, cycling or cross-fading when several
+// colored modes run at once. Streaming colors from the host would put a frame
+// on the bus for every fade step, so the host sends the *program* once and the
+// board renders it on the WS2812 LEDs of that string, scaled by the brightness
+// that keeps arriving in the output frame. One frame per change of program.
+//
+// Requirement: a GI string is wired as one LED segment, on one board. The
+// frame is broadcast all the same, so the host does not need to know where.
+//
+// Body behind the admin prefix (boardId kNoBoard = every board):
+//
+//   0     string, 1..kGiStrings
+//   1     high nibble: color count 0..kGiProgramMaxColors, low nibble: effect
+//   2..3  period in ms, big-endian: time per color for cycle and fade
+//   4..15 kGiProgramMaxColors x R, G, B; unused colors are zero
+//
+// kGiEffectDefault puts the configured per-LED colors back and needs no color.
+// A board that is sent an identical program again keeps running the one it has
+// rather than restarting it, so the host may repeat a program (after a resync)
+// without a visible jump.
+//
+// Gated on the session like a trigger: dropped without a valid setup or from
+// another epoch. Firmware before 0.5.9 does not know the command and resyncs
+// its parser on it, which the host sees as kStatusParserResynced.
+enum GiEffect : uint8_t {
+  kGiEffectDefault = 0,  // the configured colors of each LED
+  kGiEffectStatic = 1,   // the first color
+  kGiEffectCycle = 2,    // hard switch to the next color every period
+  kGiEffectFade = 3,     // cross-fade to the next color over every period
+};
+
+constexpr uint8_t kGiProgramMaxColors = 4;
+constexpr size_t kGiProgramBodyBytes = 4 + 3 * kGiProgramMaxColors;
+constexpr size_t kGiProgramFrameBytes =
+    kHeaderBytes + kAdminPrefixBytes + kGiProgramBodyBytes + kCrcBytes;
+
+struct GiProgram {
+  uint8_t string = 0;  // 1..kGiStrings
+  uint8_t effect = kGiEffectDefault;
+  uint8_t colorCount = 0;
+  uint16_t periodMs = 0;
+  uint32_t colors[kGiProgramMaxColors] = {0, 0, 0, 0};  // 0x00RRGGBB
+
+  bool operator==(const GiProgram& other) const {
+    if (string != other.string || effect != other.effect ||
+        colorCount != other.colorCount || periodMs != other.periodMs) {
+      return false;
+    }
+    for (uint8_t i = 0; i < colorCount && i < kGiProgramMaxColors; ++i) {
+      if (colors[i] != other.colors[i]) return false;
+    }
+    return true;
+  }
+  bool operator!=(const GiProgram& other) const { return !(*this == other); }
+};
+
+// What a board accepts. The default needs no color; every other effect needs
+// at least one. A period of 0 is allowed and shows the first color.
+inline bool IsValidGiProgram(const GiProgram& program) {
+  if (program.string < 1 || program.string > kGiStrings) return false;
+  if (program.effect > kGiEffectFade) return false;
+  if (program.colorCount > kGiProgramMaxColors) return false;
+  if (program.effect != kGiEffectDefault && program.colorCount == 0) {
+    return false;
+  }
+  return true;
+}
+
+inline size_t BuildGiProgramFrame(uint8_t* frame, uint8_t boardId,
+                                  uint8_t sequence, uint8_t epoch,
+                                  const GiProgram& program) {
+  WriteHeader(frame, kFrameAdmin, kFlagNone, kNoBoard, sequence, epoch);
+  uint8_t* p = frame + kHeaderBytes;
+  p[0] = kAdminGiProgram;
+  p[1] = boardId;
+  uint8_t* body = p + kAdminPrefixBytes;
+  for (size_t i = 0; i < kGiProgramBodyBytes; ++i) body[i] = 0;
+  const uint8_t count = program.colorCount > kGiProgramMaxColors
+                            ? kGiProgramMaxColors
+                            : program.colorCount;
+  body[0] = program.string;
+  body[1] = static_cast<uint8_t>((count << 4) | (program.effect & 0x0F));
+  WriteU16(&body[2], program.periodMs);
+  for (uint8_t i = 0; i < count; ++i) {
+    body[4 + i * 3] = static_cast<uint8_t>(program.colors[i] >> 16);
+    body[5 + i * 3] = static_cast<uint8_t>(program.colors[i] >> 8);
+    body[6 + i * 3] = static_cast<uint8_t>(program.colors[i]);
+  }
+  return AppendCrc(frame,
+                   kHeaderBytes + kAdminPrefixBytes + kGiProgramBodyBytes);
+}
+
+// payload starts at the admin prefix, as for the other Read* helpers.
+inline void ReadGiProgram(const uint8_t* payload, GiProgram& program) {
+  const uint8_t* body = payload + kAdminPrefixBytes;
+  program.string = body[0];
+  program.colorCount = static_cast<uint8_t>(body[1] >> 4);
+  program.effect = static_cast<uint8_t>(body[1] & 0x0F);
+  program.periodMs = ReadU16(&body[2]);
+  for (uint8_t i = 0; i < kGiProgramMaxColors; ++i) {
+    program.colors[i] = (static_cast<uint32_t>(body[4 + i * 3]) << 16) |
+                        (static_cast<uint32_t>(body[5 + i * 3]) << 8) |
+                        static_cast<uint32_t>(body[6 + i * 3]);
+  }
+}
+
+// The color a program shows after it has run for elapsedMs, 0x00RRGGBB. Not
+// meaningful for kGiEffectDefault, which has no color of its own.
+inline uint32_t GiProgramColorAt(const GiProgram& program, uint32_t elapsedMs) {
+  const uint8_t count = program.colorCount > kGiProgramMaxColors
+                            ? kGiProgramMaxColors
+                            : program.colorCount;
+  if (count == 0) return 0;
+  if (count == 1 || program.periodMs == 0 ||
+      program.effect == kGiEffectStatic || program.effect == kGiEffectDefault) {
+    return program.colors[0];
+  }
+  const uint32_t period = program.periodMs;
+  const uint32_t step = (elapsedMs / period) % count;
+  const uint32_t from = program.colors[step];
+  if (program.effect == kGiEffectCycle) {
+    return from;
+  }
+  const uint32_t to = program.colors[(step + 1) % count];
+  const uint32_t at = elapsedMs % period;
+  uint32_t color = 0;
+  for (int shift = 16; shift >= 0; shift -= 8) {
+    const uint32_t a = (from >> shift) & 0xFF;
+    const uint32_t b = (to >> shift) & 0xFF;
+    const uint32_t mixed = (a * (period - at) + b * at) / period;
+    color |= mixed << shift;
+  }
+  return color;
+}
+
+// Whether the board has to keep repainting a string for this program.
+inline bool GiProgramIsAnimated(const GiProgram& program) {
+  return (program.effect == kGiEffectCycle ||
+          program.effect == kGiEffectFade) &&
+         program.colorCount > 1 && program.periodMs > 0;
 }
 
 inline size_t BuildStatsQueryFrame(uint8_t* frame, uint8_t boardId,

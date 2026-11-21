@@ -886,10 +886,11 @@ Result CheckUpdateAckLayout() {
 
 Result CheckUpdateCommandsAreDistinct() {
   const uint8_t commands[] = {
-      kAdminVersionQuery,   kAdminVersionReport,  kAdminUpdateBegin,
-      kAdminUpdateBeginAck, kAdminUpdateChunk,    kAdminUpdateChunkAck,
-      kAdminUpdateCommit,   kAdminUpdateResult,   kAdminStatsQuery,
-      kAdminStatsReport,    kAdminDiagnosticsQuery, kAdminDiagnosticsReport};
+      kAdminVersionQuery,   kAdminVersionReport,    kAdminUpdateBegin,
+      kAdminUpdateBeginAck, kAdminUpdateChunk,      kAdminUpdateChunkAck,
+      kAdminUpdateCommit,   kAdminUpdateResult,     kAdminStatsQuery,
+      kAdminStatsReport,    kAdminDiagnosticsQuery, kAdminDiagnosticsReport,
+      kAdminGiProgram};
   for (size_t i = 0; i < sizeof(commands); ++i) {
     if (commands[i] == 0) return Fail("0 is reserved as 'no command'");
     for (size_t j = i + 1; j < sizeof(commands); ++j) {
@@ -939,6 +940,71 @@ Result CheckDiagnosticsReportLayout() {
       query[5] != kAdminDiagnosticsQuery || query[6] != 4) {
     return Fail("diagnostics query layout wrong");
   }
+  return Pass();
+}
+
+// The GI color program: one fixed-size admin frame, so a mode color costs one
+// frame per change. Byte positions are pinned here because the board and the
+// host each size it from the command alone.
+Result CheckGiProgramLayout() {
+  if (kAdminGiProgram != 0x0D) return Fail("kAdminGiProgram changed value");
+  if (kGiEffectDefault != 0 || kGiEffectStatic != 1 || kGiEffectCycle != 2 ||
+      kGiEffectFade != 3) {
+    return Fail("GI effect values changed");
+  }
+  if (kGiProgramBodyBytes != 16) return Fail("GI program body is not 16 bytes");
+  if (kGiProgramFrameBytes != 25)
+    return Fail("GI program frame is not 25 bytes");
+  if (kGiProgramFrameBytes > kMaxFrameBytes) {
+    return Fail("kMaxFrameBytes does not cover the GI program");
+  }
+
+  GiProgram program;
+  program.string = 3;
+  program.effect = kGiEffectFade;
+  program.colorCount = 2;
+  program.periodMs = 0x07D0;  // 2000
+  program.colors[0] = 0xFF3000;
+  program.colors[1] = 0x0010A0;
+  uint8_t frame[kGiProgramFrameBytes];
+  const size_t len = BuildGiProgramFrame(frame, kNoBoard, /*sequence*/ 7,
+                                         /*epoch*/ 2, program);
+  if (len != kGiProgramFrameBytes) return Fail("GI program length wrong");
+  if (!VerifyCrc(frame, len)) return Fail("GI program CRC wrong");
+  if (frame[1] != Packed(kFrameAdmin, kFlagNone))
+    return Fail("not an admin frame");
+  if (frame[2] != kNoBoard) return Fail("GI program must not carry a token");
+  if (frame[5] != kAdminGiProgram) return Fail("wrong admin command");
+  if (frame[6] != kNoBoard) return Fail("broadcast boardId not kept");
+  const uint8_t expectedBody[16] = {3,    0x23, 0x07, 0xD0, 0xFF, 0x30,
+                                    0x00, 0x00, 0x10, 0xA0, 0,    0,
+                                    0,    0,    0,    0};
+  for (size_t i = 0; i < sizeof(expectedBody); ++i) {
+    if (frame[7 + i] != expectedBody[i]) {
+      return Fail("GI program body byte " + Num(i) + " is " +
+                  Num(frame[7 + i]));
+    }
+  }
+
+  GiProgram read;
+  ReadGiProgram(frame + kHeaderBytes, read);
+  if (read != program) return Fail("GI program did not round trip");
+  if (!IsValidGiProgram(read))
+    return Fail("a valid program reads back invalid");
+
+  GiProgram bad = program;
+  bad.string = 0;
+  if (IsValidGiProgram(bad)) return Fail("string 0 accepted");
+  bad.string = kGiStrings + 1;
+  if (IsValidGiProgram(bad)) return Fail("string past kGiStrings accepted");
+  bad = program;
+  bad.colorCount = 0;
+  if (IsValidGiProgram(bad))
+    return Fail("a colored program without a color accepted");
+  bad.effect = kGiEffectDefault;
+  if (!IsValidGiProgram(bad)) return Fail("the default must need no color");
+  bad.effect = 4;
+  if (IsValidGiProgram(bad)) return Fail("unknown effect accepted");
   return Pass();
 }
 
@@ -1085,14 +1151,17 @@ const Case kCases[] = {
     {"AdminFrame byte layout", CheckAdminFrameLayout},
     {"version report layout", CheckVersionReportLayout},
     {"board type values and names", CheckBoardTypeValues},
-    {"only validated board types claim to be", CheckOnlyValidatedBoardTypesClaimToBe},
-    {"version report carries the board type", CheckVersionReportCarriesBoardType},
+    {"only validated board types claim to be",
+     CheckOnlyValidatedBoardTypesClaimToBe},
+    {"version report carries the board type",
+     CheckVersionReportCarriesBoardType},
     {"frame type space", CheckFrameTypeSpaceRemaining},
     {"UpdateBegin byte layout", CheckUpdateBeginLayout},
     {"UpdateChunk byte layout", CheckUpdateChunkLayout},
     {"UpdateAck byte layout", CheckUpdateAckLayout},
     {"admin commands are distinct", CheckUpdateCommandsAreDistinct},
     {"diagnostics report layout", CheckDiagnosticsReportLayout},
+    {"GI program layout", CheckGiProgramLayout},
     {"kMaxFrameBytes covers every frame", CheckMaxFrameBytesCoversEverything},
     {"switch reply layout", CheckSwitchReplyLayout},
     {"OutputState layout", CheckOutputStateLayout},

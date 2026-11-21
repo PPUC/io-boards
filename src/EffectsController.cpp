@@ -269,6 +269,13 @@ void EffectsController::handleEvent(Event *event) {
 }
 
 void EffectsController::handleEvent(ConfigEvent *event) {
+  if (event->boardId == boardId && event->topic == CONFIG_TOPIC_GI_PROGRAM) {
+    // Runtime, not configuration: no flicker of the built-in LED, which says
+    // configuration is arriving.
+    handleGiProgram(event);
+    return;
+  }
+
   if (event->boardId == boardId) {
     if (flickerState)
       _ledBuiltInDevice->on();
@@ -637,6 +644,35 @@ void EffectsController::handleEvent(ConfigEvent *event) {
   }
 }
 
+void EffectsController::handleGiProgram(ConfigEvent *event) {
+  const uint8_t string = event->index;
+  if (string < 1 || string > NUM_GI_STRINGS) {
+    return;
+  }
+  ppuc::v2::GiProgram &pending = pendingGiPrograms[string - 1];
+  if (event->key >= GI_PROGRAM_KEY_COLOR_1 &&
+      event->key < GI_PROGRAM_KEY_COLOR_1 + ppuc::v2::kGiProgramMaxColors) {
+    pending.colors[event->key - GI_PROGRAM_KEY_COLOR_1] =
+        event->value & 0xFFFFFF;
+    return;
+  }
+  if (event->key != GI_PROGRAM_KEY_APPLY) {
+    return;
+  }
+  pending.string = string;
+  pending.effect = static_cast<uint8_t>(event->value & 0xFF);
+  pending.colorCount = static_cast<uint8_t>((event->value >> 8) & 0xFF);
+  pending.periodMs = static_cast<uint16_t>(event->value >> 16);
+  if (!ppuc::v2::IsValidGiProgram(pending)) {
+    return;
+  }
+  // Only the combined GI/lamp device knows which LEDs belong to a GI string.
+  if (ws2812FXDevices[0] && ws2812FXDevices[0]->hasAfterGlowSupport()) {
+    ((CombinedGiAndLightMatrixWS2812FXDevice *)ws2812FXDevices[0])
+        ->setGiProgram(pending);
+  }
+}
+
 void EffectsController::update() {
   _eventDispatcher->update();
 
@@ -657,6 +693,8 @@ void EffectsController::update() {
     for (int i = 0; i < PPUC_MAX_WS2812FX_DEVICES; i++) {
       if (ws2812FXstates[i]) {
         if (ws2812FXDevices[i]->hasAfterGlowSupport()) {
+          ((CombinedGiAndLightMatrixWS2812FXDevice *)ws2812FXDevices[i])
+              ->updateGiPrograms();
           ((CombinedGiAndLightMatrixWS2812FXDevice *)ws2812FXDevices[i])
               ->updateAfterGlow();
         }
