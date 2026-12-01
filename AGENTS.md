@@ -439,30 +439,37 @@ live. Covered by `test/test_board_flippers`.
 
 What is given up: the flippers stay live between balls and through bonus
 count, a flipper coil test in the service menu does not fire them, and any ROM
-mode that turns the flippers off deliberately is lost.
+mode that turns the flippers off deliberately is lost. A ROM-less game gets
+that back per flipper with `EVENT_SOURCE_FAST_FLIP`, see below.
 
-### Inhibit switches
+### Fast-flip per output, at runtime
 
-The tilt switch inhibits every fast-flip output. Since 0.5.10 an output can
-also name a switch of its own, `CONFIG_TOPIC_INHIBIT_SWITCH` under
-`CONFIG_TOPIC_PWM`, sent before `CONFIG_TOPIC_TYPE` (`inhibitSwitch` in
-`io-boards.yaml`). It is a switch the host owns on a board declared virtual,
-and it does to that one output what tilt does to all: while it is closed the
-output's fast-flip switch does not fire it, the closing edge cuts the output,
-and once it opens a switch still held closed waits for a release. A ROM-less
-game uses it to switch the pop bumpers off for a mode while the flippers and
-slings keep working (Trinity's Collect the Bounty).
+Tilt inhibits every fast-flip output. Since 0.5.10 the host can also switch
+one output's fast-flip off and on again while a game runs:
+`EVENT_SOURCE_FAST_FLIP` in a `kFrameTrigger`, the number the output's coil
+number, value 0 off and 1 on. Modes need it: the pop bumpers dead for a while
+(Trinity's Collect the Bounty), the flippers swapped between the buttons or
+delayed by the host, the buttons only inputs in a video mode.
 
-- Additive: tilt still applies to such an output. Commands from the host still
-  drive it, as during a tilt, so a ball search can kick a ball off a dead jet.
-- Ignored on an output without a fast-flip switch: there is nothing to inhibit.
-- Reconciled against the switch bitmap every update, like the fast-flip and
-  stop switches, so a missed edge does not leave the output dead or live.
-- Firmware before 0.5.10 ignores the key: the output simply stays live.
-  `../libppuc` warns when a board that should honour one reports an older
-  version.
+- With it off, the output's switch does not fire it, the change cuts the
+  output, and the host drives it like any other coil; its commands are not
+  taken for the ROM's copy of a switch pulse. Stop switches, `maxPulseTime`
+  and hold power still apply, so a flipper the host drives keeps its EOS.
+- A board flipper with its fast-flip off is the host's: it ignores its
+  button, takes the host's commands under the high-power gate, and is no
+  longer dropped by the flipper enable. Turned on again it follows its button
+  and ignores the host.
+- Either change drops the output and demands a fresh press, so neither a
+  coil the host was holding nor a button held through the change fires
+  anything.
+- Only a change acts: the host repeats the state about once a second and after
+  every session resync, which also brings back a board that restarted. A reset
+  turns every output's fast-flip on.
+- Tilt applies regardless. An output without a fast-flip switch ignores it.
+- Firmware before 0.5.10 drops the unknown event source: the output keeps
+  firing from its switch.
 
-Covered by `test/test_inhibit_switch`.
+Covered by `test/test_fast_flip_control`.
 
 ## Switch Debounce Modes
 

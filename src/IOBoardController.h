@@ -80,7 +80,6 @@ class IOBoardController : public EventListener {
   byte stopSwitch2 = 0;
   bool ignoreGameOn = false;
   bool boardFlipper = false;
-  byte inhibitSwitch = 0;
   byte type = 0;
   uint32_t resetTimer = 0;
 

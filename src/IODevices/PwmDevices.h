@@ -111,6 +111,7 @@ class PwmDevices : public HighPowerOffAware {
     eventDispatcher->addListener(this, EVENT_SOURCE_LIGHT);
     eventDispatcher->addListener(this, EVENT_SOURCE_POWER_SCALE);
     eventDispatcher->addListener(this, EVENT_SOURCE_FLIPPER_ENABLE);
+    eventDispatcher->addListener(this, EVENT_SOURCE_FAST_FLIP);
     // Listening to solenoids and switches is added in HighPowerOffAware().
   }
 
@@ -118,8 +119,7 @@ class PwmDevices : public HighPowerOffAware {
                         uint16_t maxPT, byte hP, uint16_t hPAT, byte fS,
                         byte sS1 = 0, byte sS2 = 0,
                         byte outputType = PWM_TYPE_SOLENOID,
-                        bool ignoreGO = false, bool boardFl = false,
-                        byte inhS = 0);
+                        bool ignoreGO = false, bool boardFl = false);
   void registerFlasher(byte p, byte n, byte pow);
   void registerLamp(byte p, byte n, byte pow);
 
@@ -145,9 +145,10 @@ class PwmDevices : public HighPowerOffAware {
   // A board flipper answers to the flipper enable instead of game-on.
   bool outputGateOpen(byte i) const;
   bool fastSwitchAllowedFor(byte i) const;
-  // Whether output i's own inhibit switch is closed, see
-  // CONFIG_TOPIC_INHIBIT_SWITCH.
-  bool inhibited(byte i) const;
+  // A board flipper whose fast-flip the host has not switched off: it follows
+  // its button and nothing else. With its fast-flip off it is the host's.
+  bool boardControlled(byte i) const;
+  void handleFastFlipEvent(uint16_t coilNumber, bool enabled);
 
   uint32_t _ms;
 
@@ -167,11 +168,8 @@ class PwmDevices : public HighPowerOffAware {
   bool ignoreGameOn[MAX_PWM_OUTPUTS] = {0};
   // A flipper winding the board controls alone, see CONFIG_TOPIC_BOARD_FLIPPER.
   bool boardFlipper[MAX_PWM_OUTPUTS] = {0};
-  // A switch that inhibits this output's fast-flip while it is closed, in
-  // addition to the tilt switch. See CONFIG_TOPIC_INHIBIT_SWITCH. 0: none.
-  byte inhibitSwitch[MAX_PWM_OUTPUTS] = {0};
-  // Its last seen state, for spotting the moment it closes.
-  bool inhibitClosed[MAX_PWM_OUTPUTS] = {0};
+  // The host switched this output's fast-flip off, see EVENT_SOURCE_FAST_FLIP.
+  bool fastFlipOff[MAX_PWM_OUTPUTS] = {0};
   // The host turned the board flippers on: a game is running.
   bool flippersEnabled = false;
   // When the host last said so. See FLIPPER_ENABLE_TIMEOUT_MS.
@@ -217,7 +215,6 @@ class PwmDevices : public HighPowerOffAware {
   bool hasStopSwitch(byte i) const;
   void deactivateOutput(byte i);
   void dropFastSwitchOutput(byte i);
-  void noteInhibitSwitchState(bool switchClosed, byte i);
 };
 
 #endif

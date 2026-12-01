@@ -161,10 +161,10 @@ switch (`CONFIG_TOPIC_TILT_SWITCH`). While it is closed, boards inhibit their
 fast-flip outputs, which is the only way to drop a flipper the player is holding.
 The host asserts it from a board declared `virtual: true` in the game YAML.
 
-A narrower lever, since 0.5.10: an output may name an `inhibitSwitch` of its own
-(`CONFIG_TOPIC_INHIBIT_SWITCH`), another host-owned switch that inhibits its
-fast-flip in addition to the tilt switch. A game mode can switch off the pop
-bumpers that way and leave the flippers and slingshots alone.
+Since 0.5.10 the host can also switch the fast-flip of a single output off and
+on again at runtime (`EVENT_SOURCE_FAST_FLIP`): pop bumpers dead for a mode,
+flippers swapped or driven by the host, flipper buttons as plain inputs in a
+video mode. Tilt still applies on top.
 
 See `ppuc/docs/EM_GAMES.md` for the configuration reference and
 `ppuc_games/emdemo` for a complete reference machine.

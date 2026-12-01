@@ -214,7 +214,6 @@ void IOBoardController::clearConfiguredState() {
   stopSwitch2 = 0;
   ignoreGameOn = false;
   boardFlipper = false;
-  inhibitSwitch = 0;
   type = 0;
   resetTimer = 0;
 
@@ -346,10 +345,11 @@ void IOBoardController::registerPwmOutput(byte pwmType) {
 
   switch (pwmType) {
     case PWM_TYPE_SOLENOID:  // Coil
-      _pwmDevices->registerSolenoid(
-          (byte)port, number, power, minPulseTime, maxPulseTime, holdPower,
-          holdPowerActivationTime, fastSwitch, stopSwitch1, stopSwitch2,
-          PWM_TYPE_SOLENOID, ignoreGameOn, boardFlipper, inhibitSwitch);
+      _pwmDevices->registerSolenoid((byte)port, number, power, minPulseTime,
+                                    maxPulseTime, holdPower,
+                                    holdPowerActivationTime, fastSwitch,
+                                    stopSwitch1, stopSwitch2, PWM_TYPE_SOLENOID,
+                                    ignoreGameOn, boardFlipper);
       activePwmDevices = true;
       break;
     case PWM_TYPE_FLASHER:  // Flasher
@@ -364,10 +364,11 @@ void IOBoardController::registerPwmOutput(byte pwmType) {
       // Driven exactly like a coil - it is a PWM output with a power
       // and a pulse time - but registered under its own type so its
       // end-of-travel switches can stop it.
-      _pwmDevices->registerSolenoid(
-          (byte)port, number, power, minPulseTime, maxPulseTime, holdPower,
-          holdPowerActivationTime, fastSwitch, stopSwitch1, stopSwitch2,
-          PWM_TYPE_MOTOR, ignoreGameOn, /*boardFl*/ false, inhibitSwitch);
+      _pwmDevices->registerSolenoid((byte)port, number, power, minPulseTime,
+                                    maxPulseTime, holdPower,
+                                    holdPowerActivationTime, fastSwitch,
+                                    stopSwitch1, stopSwitch2, PWM_TYPE_MOTOR,
+                                    ignoreGameOn);
       activePwmDevices = true;
       break;
     case PWM_TYPE_SHAKER:  // Shaker
@@ -486,7 +487,6 @@ void IOBoardController::handleEvent(ConfigEvent *event) {
             stopSwitch2 = 0;
             ignoreGameOn = false;
             boardFlipper = false;
-            inhibitSwitch = 0;
             break;
           case CONFIG_TOPIC_NUMBER:
             number = event->value;
@@ -532,9 +532,6 @@ void IOBoardController::handleEvent(ConfigEvent *event) {
             break;
           case CONFIG_TOPIC_BOARD_FLIPPER:
             boardFlipper = event->value != 0;
-            break;
-          case CONFIG_TOPIC_INHIBIT_SWITCH:
-            inhibitSwitch = event->value;
             break;
           case CONFIG_TOPIC_TYPE:
             registerPwmOutput((byte)event->value);

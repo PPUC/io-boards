@@ -17,7 +17,7 @@ int PwmDevices::findRegisteredOutput(byte outputType, byte p, byte n) const {
 void PwmDevices::registerSolenoid(byte p, byte n, byte pow, uint16_t minPT,
                                   uint16_t maxPT, byte hP, uint16_t hPAT,
                                   byte fS, byte sS1, byte sS2, byte outputType,
-                                  bool ignoreGO, bool boardFl, byte inhS) {
+                                  bool ignoreGO, bool boardFl) {
   int index = findRegisteredOutput(outputType, p, n);
   if (index < 0) {
     if (last >= MAX_PWM_OUTPUTS) return;
@@ -49,9 +49,7 @@ void PwmDevices::registerSolenoid(byte p, byte n, byte pow, uint16_t minPT,
   romOn[index] = false;
   // Only a coil its switch drives can be the board's alone.
   boardFlipper[index] = boardFl && fS > 0 && outputType == PWM_TYPE_SOLENOID;
-  // Only an output its switch fires has a fast-flip to inhibit.
-  inhibitSwitch[index] = fS > 0 ? inhS : 0;
-  inhibitClosed[index] = false;
+  fastFlipOff[index] = false;
   powerScale[index] = 255;
   activated[index] = 0;
   currentPower[index] = 0;
@@ -88,8 +86,7 @@ void PwmDevices::registerFlasher(byte p, byte n, byte pow) {
   ignoreGameOn[index] = false;
   romOn[index] = false;
   boardFlipper[index] = false;
-  inhibitSwitch[index] = 0;
-  inhibitClosed[index] = false;
+  fastFlipOff[index] = false;
   powerScale[index] = 255;
   fastSwitch[index] = 0;
   type[index] = PWM_TYPE_FLASHER;
@@ -123,8 +120,7 @@ void PwmDevices::registerLamp(byte p, byte n, byte pow) {
   ignoreGameOn[index] = false;
   romOn[index] = false;
   boardFlipper[index] = false;
-  inhibitSwitch[index] = 0;
-  inhibitClosed[index] = false;
+  fastFlipOff[index] = false;
   powerScale[index] = 255;
   fastSwitch[index] = 0;
   type[index] = PWM_TYPE_LAMP;
@@ -165,8 +161,7 @@ void PwmDevices::reset() {
     holdPowerActivationTime[i] = 0;
     ignoreGameOn[i] = false;
     boardFlipper[i] = false;
-    inhibitSwitch[i] = 0;
-    inhibitClosed[i] = false;
+    fastFlipOff[i] = false;
     romOn[i] = false;
     powerScale[i] = 255;
     fastSwitch[i] = 0;
@@ -199,32 +194,15 @@ void PwmDevices::deactivateOutput(byte i) {
   fastSwitchManagedActive[i] = false;
 }
 
-// Tilt, or the output's own inhibit switch, has just closed: off, and a
-// fresh press before it fires again. Without the wait-for-release a player
-// still holding the button, or a ball resting on a jet's switch, fires it the
-// moment the inhibit clears.
+// Tilt has just latched, or the host switched the output's fast-flip off or
+// on: off, and a fresh press before its switch fires it again. Without the
+// wait-for-release a player still holding the button, or a ball resting on a
+// jet's switch, fires it the moment tilt clears or the fast-flip is back.
 void PwmDevices::dropFastSwitchOutput(byte i) {
   analogWrite(port[i], 0);
   deactivateOutput(i);
   fastSwitchClosed[i] = false;
   fastSwitchWaitForRelease[i] = true;
-}
-
-bool PwmDevices::inhibited(byte i) const {
-  return inhibitSwitch[i] > 0 && inhibitClosed[i];
-}
-
-// The output's inhibit switch as last seen, from an edge or from the switch
-// bitmap. Either way the closing is what cuts it, so a missed edge neither
-// leaves a jet firing through a mode that switched it off nor dead after it.
-void PwmDevices::noteInhibitSwitchState(bool switchClosed, byte i) {
-  if (switchClosed && !inhibitClosed[i]) {
-    dropFastSwitchOutput(i);
-    CrossLinkDebugger::debug(
-        "Inhibited fast-switch PWM device on port %d: switch %d closed",
-        port[i], inhibitSwitch[i]);
-  }
-  inhibitClosed[i] = switchClosed;
 }
 
 bool PwmDevices::hasStopSwitch(byte i) const {
@@ -325,11 +303,6 @@ void PwmDevices::update() {
   // Iterate over all outputs.
   for (byte i = 0; i < last; i++) {
     refreshStopSwitches(i);
-    if (_eventDispatcher && inhibitSwitch[i] > 0) {
-      noteInhibitSwitchState(_eventDispatcher->getSwitchState(
-                                 static_cast<uint16_t>(inhibitSwitch[i])),
-                             i);
-    }
 
     const bool fastSwitchAllowed = fastSwitchAllowedFor(i);
 
@@ -347,7 +320,7 @@ void PwmDevices::update() {
         stopRedrives[i] = 0;
       }
     } else if (!fastSwitchAllowed && fastSwitch[i] > 0) {
-      // High power is off, the machine is tilted or the output inhibited.
+      // High power is off, the machine is tilted or the fast-flip is off.
       // Forget that the switch was closed and demand a fresh press before
       // firing again: without this, a player still holding the button when
       // power or tilt clears gets an
@@ -476,15 +449,19 @@ void PwmDevices::handlePowerScaleEvent(uint16_t motorNumber, byte scale) {
   }
 }
 
+bool PwmDevices::boardControlled(byte i) const {
+  return boardFlipper[i] && !fastFlipOff[i];
+}
+
 bool PwmDevices::outputGateOpen(byte i) const {
-  if (boardFlipper[i]) {
+  if (boardControlled(i)) {
     return flippersEnabled && running && coinDoorClosed;
   }
   return highPowerAvailable();
 }
 
 bool PwmDevices::fastSwitchAllowedFor(byte i) const {
-  return outputGateOpen(i) && !tiltActive && !inhibited(i);
+  return outputGateOpen(i) && !tiltActive && !fastFlipOff[i];
 }
 
 // The host's word that a game is running, or no longer is.
@@ -504,7 +481,7 @@ void PwmDevices::handleFlipperEnableEvent(bool enabled) {
   }
   flippersEnabled = enabled;
   for (byte i = 0; i < last; i++) {
-    if (!boardFlipper[i]) {
+    if (!boardControlled(i)) {
       continue;
     }
     if (!enabled) {
@@ -514,6 +491,29 @@ void PwmDevices::handleFlipperEnableEvent(bool enabled) {
     fastSwitchWaitForRelease[i] = true;
   }
   CrossLinkDebugger::debug("Board flippers %s", enabled ? "on" : "off");
+}
+
+// The host switches one output's fast-flip off or on again. The output is
+// dropped either way: what drove it - its switch, or the host - no longer
+// does. A board flipper then takes the host's commands, under the high-power
+// gate like any coil, until its fast-flip is on again. Only for an output a
+// switch fires; anything else is not the board's to switch.
+void PwmDevices::handleFastFlipEvent(uint16_t coilNumber, bool enabled) {
+  _ms = millis();
+  for (byte i = 0; i < last; i++) {
+    if (number[i] != (byte)coilNumber || fastSwitch[i] == 0 ||
+        (type[i] != PWM_TYPE_SOLENOID && type[i] != PWM_TYPE_MOTOR)) {
+      continue;
+    }
+    // The host repeats it about once a second: only a change acts.
+    if (fastFlipOff[i] == !enabled) {
+      continue;
+    }
+    dropFastSwitchOutput(i);
+    fastFlipOff[i] = !enabled;
+    CrossLinkDebugger::debug("Fast-flip of PWM device on port %d %s", port[i],
+                             enabled ? "on" : "off");
+  }
 }
 
 // Remembers what the ROM asks of an output even while a gate discards it.
@@ -549,7 +549,7 @@ void PwmDevices::noteRomRequest(const Event *event) {
 void PwmDevices::restoreRomOutputs() {
   const bool exemptAvailable = gameOnExemptAvailable();
   for (byte i = 0; i < last; i++) {
-    if (!romOn[i] || boardFlipper[i]) {
+    if (!romOn[i] || boardControlled(i)) {
       continue;
     }
     if (type[i] == PWM_TYPE_LAMP) {
@@ -646,7 +646,8 @@ void PwmDevices::noteFastSwitchState(bool switchClosed, byte i) {
 // Everything else is the ROM's own: the coil test, a ball search, a ROM that
 // fires the coil with no switch in front of it.
 bool PwmDevices::isRomCopyOfFastSwitchPulse(bool targetState, byte i) const {
-  if (fastSwitch[i] == 0) {
+  // With its fast-flip off every command is the host's own.
+  if (fastSwitch[i] == 0 || fastFlipOff[i]) {
     return false;
   }
   if (!targetState) {
@@ -779,6 +780,10 @@ void PwmDevices::handleEvent(Event *event) {
     handleFlipperEnableEvent(event->value != 0);
     return;
   }
+  if (event->sourceId == EVENT_SOURCE_FAST_FLIP) {
+    handleFastFlipEvent(event->eventId, event->value != 0);
+    return;
+  }
 
   const bool doorWasClosed = coinDoorClosed;
   HighPowerOffAware::handleEvent(event);
@@ -807,13 +812,6 @@ void PwmDevices::handleEvent(Event *event) {
   }
 
   if (event->sourceId == EVENT_SOURCE_SWITCH) {
-    // Inhibit switches first, and whatever the gates say: an inhibit that
-    // closed while high power was off still holds once it is back.
-    for (byte i = 0; i < last; i++) {
-      if (inhibitSwitch[i] > 0 && inhibitSwitch[i] == (byte)event->eventId) {
-        noteInhibitSwitchState((bool)event->value, i);
-      }
-    }
     // A switch event was triggered or received. Activate or deactivate any
     // output configured as "fastSwitch" for that switch, and cut any output
     // this switch is a stop for. Each output behind its own gate: a board
@@ -828,8 +826,9 @@ void PwmDevices::handleEvent(Event *event) {
       // Stops first: if one switch both drives and stops an output, the
       // stop is the safety and has to win.
       handleStopSwitchEvent((byte)event->eventId, (bool)event->value, i);
-      // Stops still apply while tilted or inhibited; firing does not.
-      if (!tiltActive && !inhibited(i) &&
+      // Stops still apply while tilted or with the fast-flip off - a flipper
+      // the host drives keeps its EOS; firing from the switch does not.
+      if (!tiltActive && !fastFlipOff[i] &&
           fastSwitch[i] == (byte)event->eventId) {
         handleFastSwitchEvent((bool)event->value, i);
       }
@@ -841,8 +840,8 @@ void PwmDevices::handleEvent(Event *event) {
       case EVENT_SOURCE_SOLENOID:
         for (byte i = 0; i < last; i++) {
           // A board flipper does not take orders from the ROM, not even the
-          // copy of its own pulse.
-          if (boardFlipper[i]) {
+          // copy of its own pulse - unless its fast-flip is off.
+          if (boardControlled(i)) {
             continue;
           }
           if ((type[i] == PWM_TYPE_SOLENOID || type[i] == PWM_TYPE_FLASHER ||
@@ -870,7 +869,7 @@ void PwmDevices::handleEvent(Event *event) {
 
     if (exemptAvailable && event->sourceId == EVENT_SOURCE_SOLENOID) {
       for (byte i = 0; i < last; i++) {
-        if (ignoreGameOn[i] && !boardFlipper[i] &&
+        if (ignoreGameOn[i] && !boardControlled(i) &&
             number[i] == (byte)event->eventId) {
           updateSolenoidOrFlasher((bool)event->value, i);
         }
@@ -889,7 +888,7 @@ void PwmDevices::handleEvent(Event *event) {
           continue;
         }
         // Nor does it end the board's flippers: a drained ball, a resync.
-        if (boardFlipper[i] && outputGateOpen(i)) {
+        if (boardControlled(i) && outputGateOpen(i)) {
           continue;
         }
         // Deactivate the output.

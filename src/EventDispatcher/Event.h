@@ -22,6 +22,16 @@
 // it as a kFrameTrigger when a game starts and when it ends, and repeats it
 // about once a second. See CONFIG_TOPIC_BOARD_FLIPPER.
 #define EVENT_SOURCE_FLIPPER_ENABLE 75  // "K"
+// Switches the board's fast-flip of one output off (value 0) or on again (1);
+// the number is the output's coil number. Sent by the host as a kFrameTrigger
+// when the rules change it, again after every session resync and about once a
+// second while any is off. While it is off the output's own switch does not
+// fire it and the host drives it like any other coil - a board flipper too,
+// which then takes the host's commands instead of following its button. For
+// modes: the pop bumpers dead for a while, the flippers swapped between the
+// buttons or delayed by the host, the buttons only inputs in a video mode.
+// Every output is on after a reset. Tilt applies regardless.
+#define EVENT_SOURCE_FAST_FLIP 74  // "J"
 #define EVENT_CONFIGURATION 67  // "C" Configure I/O
 #define EVENT_SOURCE_DMD 68     // "D" VPX/DOF/PUP
 #define EVENT_SOURCE_EVENT \
@@ -139,14 +149,6 @@
 // ROM and the game-on solenoid entirely. The coin door, tilt and stopping the
 // board still cut it.
 #define CONFIG_TOPIC_BOARD_FLIPPER 100              //
-// Under CONFIG_TOPIC_PWM, sent before CONFIG_TOPIC_TYPE: a second switch that
-// inhibits this output's fast-flip, as the tilt switch inhibits every one. A
-// switch the host owns, on a board declared virtual: while it is closed the
-// output's own switch does not fire it, and closing it cuts the output and
-// demands a fresh press. The tilt switch applies as well; a command for the
-// output from the host still does. 0, or never sent: none. For a game that
-// switches the jets off for a mode and leaves the flippers and slings alone.
-#define CONFIG_TOPIC_INHIBIT_SWITCH 101             //
 
 // Whether a fast-flip output stays on for as long as its switch is closed - a
 // flipper - rather than firing a pulse - a sling, a jet. A flipper's power
