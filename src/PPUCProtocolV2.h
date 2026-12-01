@@ -87,6 +87,10 @@ enum AdminCommand : uint8_t {
   // runtime, and the one admin command that is gated on the session and may be
   // broadcast (boardId kNoBoard). Never answered. Since firmware 0.5.9.
   kAdminGiProgram = 0x0D,
+  // host -> boards: the color of one lamp's LEDs, or back to the configured
+  // one. Runtime like kAdminGiProgram: gated on the session, broadcast, never
+  // answered. Since firmware 0.5.11.
+  kAdminLampColor = 0x0E,
 };
 
 // Why a board refused, or how an update ended. Reported rather than inferred
@@ -1059,6 +1063,79 @@ inline bool GiProgramIsAnimated(const GiProgram& program) {
   return (program.effect == kGiEffectCycle ||
           program.effect == kGiEffectFade) &&
          program.colorCount > 1 && program.periodMs > 0;
+}
+
+// The output frame carries a lamp's state, on or off, and nothing else; the
+// color of its LEDs is configuration (CONFIG_TOPIC_COLOR under
+// CONFIG_TOPIC_LAMPS). A custom game gives an RGB insert another color for a
+// while: red or green for a selection, white for something else. The host
+// sends the color once per change and the board keeps it for the lamp's LEDs:
+// they show it whenever the output frame has the lamp on, heat-up and
+// afterglow included, until they are given another one or told to go back to
+// their configured color. A blinking lamp blinks in it, since the blink stays
+// in the output frame. One 15-byte frame per change.
+//
+// Body behind the admin prefix (boardId kNoBoard = every board):
+//
+//   0..1  lamp number, big-endian: the logical number the mapping frame binds,
+//         as for the lamp's state
+//   2     flags: kLampColorConfigured puts the configured color back, and the
+//         color bytes are ignored
+//   3..5  R, G, B
+//
+// Every LED of that lamp on the board takes it; a board without one ignores
+// the frame. A lamp number above 255 reaches no LED, as for the lamp state.
+// The color is the LED's whole color: a white channel is only ever in the
+// configured one.
+//
+// Gated on the session like a trigger: dropped without a valid setup or from
+// another epoch. A restart clears it with the rest of the configuration.
+// Firmware before 0.5.11 does not know the command and resyncs its parser on
+// it, which the host sees as kStatusParserResynced.
+constexpr uint8_t kLampColorConfigured = 0x01;
+constexpr size_t kLampColorBodyBytes = 6;
+constexpr size_t kLampColorFrameBytes =
+    kHeaderBytes + kAdminPrefixBytes + kLampColorBodyBytes + kCrcBytes;
+
+struct LampColor {
+  uint16_t lamp = 0;
+  bool configured = true;  // the configured color; rgb is ignored
+  uint32_t rgb = 0;        // 0x00RRGGBB
+
+  bool operator==(const LampColor& other) const {
+    if (lamp != other.lamp || configured != other.configured) return false;
+    return configured || rgb == other.rgb;
+  }
+  bool operator!=(const LampColor& other) const { return !(*this == other); }
+};
+
+inline size_t BuildLampColorFrame(uint8_t* frame, uint8_t boardId,
+                                  uint8_t sequence, uint8_t epoch,
+                                  const LampColor& color) {
+  WriteHeader(frame, kFrameAdmin, kFlagNone, kNoBoard, sequence, epoch);
+  uint8_t* p = frame + kHeaderBytes;
+  p[0] = kAdminLampColor;
+  p[1] = boardId;
+  uint8_t* body = p + kAdminPrefixBytes;
+  WriteU16(&body[0], color.lamp);
+  body[2] = color.configured ? kLampColorConfigured : 0;
+  const uint32_t rgb = color.configured ? 0 : color.rgb;
+  body[3] = static_cast<uint8_t>(rgb >> 16);
+  body[4] = static_cast<uint8_t>(rgb >> 8);
+  body[5] = static_cast<uint8_t>(rgb);
+  return AppendCrc(frame,
+                   kHeaderBytes + kAdminPrefixBytes + kLampColorBodyBytes);
+}
+
+// payload starts at the admin prefix, as for the other Read* helpers.
+inline void ReadLampColor(const uint8_t* payload, LampColor& color) {
+  const uint8_t* body = payload + kAdminPrefixBytes;
+  color.lamp = ReadU16(&body[0]);
+  color.configured = (body[2] & kLampColorConfigured) != 0;
+  color.rgb = color.configured ? 0
+                               : (static_cast<uint32_t>(body[3]) << 16) |
+                                     (static_cast<uint32_t>(body[4]) << 8) |
+                                     static_cast<uint32_t>(body[5]);
 }
 
 inline size_t BuildStatsQueryFrame(uint8_t* frame, uint8_t boardId,

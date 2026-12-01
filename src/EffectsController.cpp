@@ -276,6 +276,16 @@ void EffectsController::handleEvent(ConfigEvent *event) {
     return;
   }
 
+  if (event->boardId == boardId && event->topic == CONFIG_TOPIC_LAMP_COLOR) {
+    // Runtime as well. Only the combined GI/lamp device has lamp LEDs.
+    if (ws2812FXDevices[0] && ws2812FXDevices[0]->hasAfterGlowSupport()) {
+      ((CombinedGiAndLightMatrixWS2812FXDevice *)ws2812FXDevices[0])
+          ->setLampColor(event->index, event->value,
+                         event->key == LAMP_COLOR_KEY_CONFIGURED);
+    }
+    return;
+  }
+
   if (event->boardId == boardId) {
     if (flickerState)
       _ledBuiltInDevice->on();

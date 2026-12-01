@@ -701,6 +701,26 @@ bool EventDispatcher::processV2Frame(const byte* frame, size_t payloadBytes) {
       return true;
     }
 
+    // Runtime too, and handled the same way: see kAdminLampColor.
+    if (command == ppuc::v2::kAdminLampColor) {
+      if ((targetBoard == board || targetBoard == ppuc::v2::kNoBoard) &&
+          runtimeConfigValid && incomingEpoch == currentEpoch) {
+        ppuc::v2::LampColor color;
+        ppuc::v2::ReadLampColor(&frame[payloadOffset], color);
+        // Lamp LEDs are numbered in a byte, as the lamp events are.
+        if (color.lamp <= 0xFF) {
+          callListeners(
+              new ConfigEvent(board, CONFIG_TOPIC_LAMP_COLOR,
+                              static_cast<uint8_t>(color.lamp),
+                              color.configured ? LAMP_COLOR_KEY_CONFIGURED
+                                               : LAMP_COLOR_KEY_SET,
+                              color.rgb),
+              true);
+        }
+      }
+      return true;
+    }
+
     // Answer only when addressed. Administration happens outside the switch
     // chain, so there is no token deciding who may transmit; a broadcast query
     // would put every board on the wire at once.
@@ -1353,6 +1373,9 @@ bool EventDispatcher::handleV2AdminFrame() {
       break;
     case ppuc::v2::kAdminGiProgram:
       bodyBytes = ppuc::v2::kGiProgramBodyBytes;
+      break;
+    case ppuc::v2::kAdminLampColor:
+      bodyBytes = ppuc::v2::kLampColorBodyBytes;
       break;
     case ppuc::v2::kAdminUpdateChunk: {
       // Two stage: the head carries the length of the data that follows it.

@@ -105,15 +105,24 @@
 #define NUM_GI_STRINGS 5
 
 struct LED {
-  uint8_t number;      // Original system number (GI string, light matrix pos,
-                       // flasher port)
-  uint16_t position;   // Position in WS2812 stripe
-  uint32_t color;      // LED color
-  uint32_t heatUp;     // Heat up effect value
-  uint32_t afterGlow;  // After glow effect value
+  uint8_t number;     // Original system number (GI string, light matrix pos,
+                      // flasher port)
+  uint16_t position;  // Position in WS2812 stripe
+  uint32_t color;     // LED color: the configured one, or a lamp's runtime
+                      // color (ppuc::v2::kAdminLampColor)
+  uint32_t configuredColor;  // LED color from the configuration
+  uint32_t heatUp;           // Heat up effect value
+  uint32_t afterGlow;        // After glow effect value
+  bool on;                   // last switched on rather than off
 
   LED(uint8_t num, uint16_t pos, uint32_t col = 0)
-      : number(num), position(pos), color(col), heatUp(0), afterGlow(0) {}
+      : number(num),
+        position(pos),
+        color(col),
+        configuredColor(col),
+        heatUp(0),
+        afterGlow(0),
+        on(false) {}
 };
 
 class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
@@ -216,6 +225,10 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
   // Repaints the GI strings whose program changed or animates. Called from the
   // effects loop, before updateAfterGlow().
   void updateGiPrograms();
+  // The color of a lamp's LEDs, see ppuc::v2::kAdminLampColor: rgb
+  // (0x00RRGGBB), or their configured color again. A lit LED is repainted at
+  // once; one heating up or glowing after takes it on its next step.
+  void setLampColor(uint8_t number, uint32_t rgb, bool configured);
   void setHeatUp();
   void setAfterGlow();
   void setHeatUp(int ms);
@@ -265,6 +278,7 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
         });
     if (existing != leds.end()) {
       existing->color = color;
+      existing->configuredColor = color;
       return;
     }
     leds.emplace_back(number, led, color);

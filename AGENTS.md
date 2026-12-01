@@ -161,6 +161,15 @@ program again does not restart it. Color math in `GiProgramColorAt()`, covered
 by `test/test_gi_program` and the conformance suite. Requires a GI string to be
 one LED segment.
 
+`kAdminLampColor (0x0E)` inside `kFrameAdmin`, since 0.5.11: the color of one
+lamp's LEDs (lamp number, a "configured" flag, R, G, B; 15 bytes), runtime and
+gated like the GI program. Core 0 hands it to core 1 as a board-internal
+`CONFIG_TOPIC_LAMP_COLOR` config event; `CombinedGiAndLightMatrixWS2812FXDevice`
+keeps it in `LED::color` (the configured color stays in `configuredColor`), so
+the lamp shows it whenever the output frame has it on, heat-up, afterglow and
+host-driven blinks included. A lit LED is repainted at once. A restart drops it
+with the configuration. Layout pinned by the conformance suite.
+
 Flags: `kFlagKeyframe = 0x10`, `kFlagDelta = 0x20`, `kFlagError = 0x80`.
 `kFlagDelta` is defined but unused — all state transfer is full-snapshot.
 

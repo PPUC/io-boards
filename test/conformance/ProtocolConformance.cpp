@@ -890,7 +890,7 @@ Result CheckUpdateCommandsAreDistinct() {
       kAdminUpdateBeginAck, kAdminUpdateChunk,      kAdminUpdateChunkAck,
       kAdminUpdateCommit,   kAdminUpdateResult,     kAdminStatsQuery,
       kAdminStatsReport,    kAdminDiagnosticsQuery, kAdminDiagnosticsReport,
-      kAdminGiProgram};
+      kAdminGiProgram,      kAdminLampColor};
   for (size_t i = 0; i < sizeof(commands); ++i) {
     if (commands[i] == 0) return Fail("0 is reserved as 'no command'");
     for (size_t j = i + 1; j < sizeof(commands); ++j) {
@@ -940,6 +940,70 @@ Result CheckDiagnosticsReportLayout() {
       query[5] != kAdminDiagnosticsQuery || query[6] != 4) {
     return Fail("diagnostics query layout wrong");
   }
+  return Pass();
+}
+
+// A lamp's color: one small fixed-size admin frame per change. Byte positions
+// are pinned because the board sizes it from the command alone.
+Result CheckLampColorLayout() {
+  if (kAdminLampColor != 0x0E) return Fail("kAdminLampColor changed value");
+  if (kLampColorConfigured != 0x01) return Fail("kLampColorConfigured changed");
+  if (kLampColorBodyBytes != 6) return Fail("lamp color body is not 6 bytes");
+  if (kLampColorFrameBytes != 15)
+    return Fail("lamp color frame is not 15 bytes");
+  if (kLampColorFrameBytes > kMaxFrameBytes) {
+    return Fail("kMaxFrameBytes does not cover the lamp color");
+  }
+
+  LampColor color;
+  color.lamp = 0x0130;
+  color.configured = false;
+  color.rgb = 0xFF3010;
+  uint8_t frame[kLampColorFrameBytes];
+  const size_t len = BuildLampColorFrame(frame, kNoBoard, /*sequence*/ 7,
+                                         /*epoch*/ 2, color);
+  if (len != kLampColorFrameBytes) return Fail("lamp color length wrong");
+  if (!VerifyCrc(frame, len)) return Fail("lamp color CRC wrong");
+  if (frame[1] != Packed(kFrameAdmin, kFlagNone))
+    return Fail("not an admin frame");
+  if (frame[2] != kNoBoard) return Fail("lamp color must not carry a token");
+  if (frame[5] != kAdminLampColor) return Fail("wrong admin command");
+  if (frame[6] != kNoBoard) return Fail("broadcast boardId not kept");
+  const uint8_t expectedBody[6] = {0x01, 0x30, 0x00, 0xFF, 0x30, 0x10};
+  for (size_t i = 0; i < sizeof(expectedBody); ++i) {
+    if (frame[7 + i] != expectedBody[i]) {
+      return Fail("lamp color body byte " + Num(i) + " is " +
+                  Num(frame[7 + i]));
+    }
+  }
+  LampColor read;
+  ReadLampColor(frame + kHeaderBytes, read);
+  if (read != color || read.rgb != 0xFF3010 || read.configured) {
+    return Fail("lamp color did not round trip");
+  }
+
+  // The configured color: the flag, and no color on the wire.
+  LampColor back;
+  back.lamp = 48;
+  back.configured = true;
+  back.rgb = 0x123456;  // ignored
+  BuildLampColorFrame(frame, kNoBoard, 8, 2, back);
+  const uint8_t expectedBack[6] = {0x00, 48, kLampColorConfigured, 0, 0, 0};
+  for (size_t i = 0; i < sizeof(expectedBack); ++i) {
+    if (frame[7 + i] != expectedBack[i]) {
+      return Fail("configured lamp color body byte " + Num(i) + " is " +
+                  Num(frame[7 + i]));
+    }
+  }
+  ReadLampColor(frame + kHeaderBytes, read);
+  if (!read.configured || read.lamp != 48 || read.rgb != 0) {
+    return Fail("configured lamp color did not round trip");
+  }
+  if (read != back) return Fail("configured colors with other rgb differ");
+  LampColor black = back;
+  black.configured = false;
+  black.rgb = 0;
+  if (black == back) return Fail("black is not the configured color");
   return Pass();
 }
 
@@ -1162,6 +1226,7 @@ const Case kCases[] = {
     {"admin commands are distinct", CheckUpdateCommandsAreDistinct},
     {"diagnostics report layout", CheckDiagnosticsReportLayout},
     {"GI program layout", CheckGiProgramLayout},
+    {"lamp color layout", CheckLampColorLayout},
     {"kMaxFrameBytes covers every frame", CheckMaxFrameBytesCoversEverything},
     {"switch reply layout", CheckSwitchReplyLayout},
     {"OutputState layout", CheckOutputStateLayout},

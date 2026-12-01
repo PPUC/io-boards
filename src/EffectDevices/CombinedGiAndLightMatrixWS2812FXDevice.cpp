@@ -88,6 +88,7 @@ void CombinedGiAndLightMatrixWS2812FXDevice::handleEvent(Event* event) {
 
 void CombinedGiAndLightMatrixWS2812FXDevice::intializeNewLEDState(LED* led,
                                                                   bool on) {
+  led->on = on;
   if (on && msHeatUp == 0) {
     ws2812FX->setPixelColor(led->position, led->color);
     needsShow = true;
@@ -247,6 +248,24 @@ void CombinedGiAndLightMatrixWS2812FXDevice::updateGiPrograms() {
       ws2812FX->setPixelColor(led->position,
                               getDimmedPixelColor(giColor(giIndex, led),
                                                   targetGIBrightness[giIndex]));
+      needsShow = true;
+    }
+  }
+}
+
+void CombinedGiAndLightMatrixWS2812FXDevice::setLampColor(uint8_t number,
+                                                          uint32_t rgb,
+                                                          bool configured) {
+  for (auto& led : getLightMatrixLEDsByNumber(number)) {
+    const uint32_t color = configured ? led->configuredColor : (rgb & 0xFFFFFF);
+    if (led->color == color) {
+      continue;
+    }
+    led->color = color;
+    // Heat-up and afterglow paint led->color on every step; an effect owns
+    // the strip while it runs, as for the lamp's state.
+    if (led->on && led->heatUp == 0 && led->afterGlow == 0 && !effectRunning) {
+      ws2812FX->setPixelColor(led->position, led->color);
       needsShow = true;
     }
   }

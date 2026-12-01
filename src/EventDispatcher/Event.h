@@ -89,6 +89,10 @@
 // kAdminGiProgram from core 0, which reads the bus, to core 1, which drives the
 // LEDs. Index is the GI string, key one of GI_PROGRAM_KEY_*.
 #define CONFIG_TOPIC_GI_PROGRAM 118               // "v"
+// Board-internal like CONFIG_TOPIC_GI_PROGRAM: carries a kAdminLampColor to
+// core 1. Index is the lamp number, key one of LAMP_COLOR_KEY_*, value the
+// color 0x00RRGGBB.
+#define CONFIG_TOPIC_LAMP_COLOR 119               // "w"
 #define CONFIG_TOPIC_SWITCH_MATRIX 120            // "x"
 #define CONFIG_TOPIC_SWITCH_CHAIN 121             // "y"
 
@@ -173,6 +177,10 @@ inline bool FastSwitchOutputHolds(uint16_t maxPulseTime,
 // take effect.
 #define GI_PROGRAM_KEY_APPLY 0
 #define GI_PROGRAM_KEY_COLOR_1 1
+
+// Keys under CONFIG_TOPIC_LAMP_COLOR.
+#define LAMP_COLOR_KEY_SET 0         // the lamp's LEDs show the value
+#define LAMP_COLOR_KEY_CONFIGURED 1  // back to their configured color
 
 inline uint32_t GiProgramPackHeader(uint8_t effect, uint8_t colorCount,
                                     uint16_t periodMs) {
