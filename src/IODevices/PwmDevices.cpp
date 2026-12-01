@@ -17,7 +17,7 @@ int PwmDevices::findRegisteredOutput(byte outputType, byte p, byte n) const {
 void PwmDevices::registerSolenoid(byte p, byte n, byte pow, uint16_t minPT,
                                   uint16_t maxPT, byte hP, uint16_t hPAT,
                                   byte fS, byte sS1, byte sS2, byte outputType,
-                                  bool ignoreGO, bool boardFl) {
+                                  bool ignoreGO, bool boardFl, byte inhS) {
   int index = findRegisteredOutput(outputType, p, n);
   if (index < 0) {
     if (last >= MAX_PWM_OUTPUTS) return;
@@ -49,6 +49,9 @@ void PwmDevices::registerSolenoid(byte p, byte n, byte pow, uint16_t minPT,
   romOn[index] = false;
   // Only a coil its switch drives can be the board's alone.
   boardFlipper[index] = boardFl && fS > 0 && outputType == PWM_TYPE_SOLENOID;
+  // Only an output its switch fires has a fast-flip to inhibit.
+  inhibitSwitch[index] = fS > 0 ? inhS : 0;
+  inhibitClosed[index] = false;
   powerScale[index] = 255;
   activated[index] = 0;
   currentPower[index] = 0;
@@ -85,6 +88,8 @@ void PwmDevices::registerFlasher(byte p, byte n, byte pow) {
   ignoreGameOn[index] = false;
   romOn[index] = false;
   boardFlipper[index] = false;
+  inhibitSwitch[index] = 0;
+  inhibitClosed[index] = false;
   powerScale[index] = 255;
   fastSwitch[index] = 0;
   type[index] = PWM_TYPE_FLASHER;
@@ -118,6 +123,8 @@ void PwmDevices::registerLamp(byte p, byte n, byte pow) {
   ignoreGameOn[index] = false;
   romOn[index] = false;
   boardFlipper[index] = false;
+  inhibitSwitch[index] = 0;
+  inhibitClosed[index] = false;
   powerScale[index] = 255;
   fastSwitch[index] = 0;
   type[index] = PWM_TYPE_LAMP;
@@ -158,6 +165,8 @@ void PwmDevices::reset() {
     holdPowerActivationTime[i] = 0;
     ignoreGameOn[i] = false;
     boardFlipper[i] = false;
+    inhibitSwitch[i] = 0;
+    inhibitClosed[i] = false;
     romOn[i] = false;
     powerScale[i] = 255;
     fastSwitch[i] = 0;
@@ -188,6 +197,34 @@ void PwmDevices::deactivateOutput(byte i) {
   currentPower[i] = 0;
   scheduled[i] = false;
   fastSwitchManagedActive[i] = false;
+}
+
+// Tilt, or the output's own inhibit switch, has just closed: off, and a
+// fresh press before it fires again. Without the wait-for-release a player
+// still holding the button, or a ball resting on a jet's switch, fires it the
+// moment the inhibit clears.
+void PwmDevices::dropFastSwitchOutput(byte i) {
+  analogWrite(port[i], 0);
+  deactivateOutput(i);
+  fastSwitchClosed[i] = false;
+  fastSwitchWaitForRelease[i] = true;
+}
+
+bool PwmDevices::inhibited(byte i) const {
+  return inhibitSwitch[i] > 0 && inhibitClosed[i];
+}
+
+// The output's inhibit switch as last seen, from an edge or from the switch
+// bitmap. Either way the closing is what cuts it, so a missed edge neither
+// leaves a jet firing through a mode that switched it off nor dead after it.
+void PwmDevices::noteInhibitSwitchState(bool switchClosed, byte i) {
+  if (switchClosed && !inhibitClosed[i]) {
+    dropFastSwitchOutput(i);
+    CrossLinkDebugger::debug(
+        "Inhibited fast-switch PWM device on port %d: switch %d closed",
+        port[i], inhibitSwitch[i]);
+  }
+  inhibitClosed[i] = switchClosed;
 }
 
 bool PwmDevices::hasStopSwitch(byte i) const {
@@ -288,6 +325,11 @@ void PwmDevices::update() {
   // Iterate over all outputs.
   for (byte i = 0; i < last; i++) {
     refreshStopSwitches(i);
+    if (_eventDispatcher && inhibitSwitch[i] > 0) {
+      noteInhibitSwitchState(_eventDispatcher->getSwitchState(
+                                 static_cast<uint16_t>(inhibitSwitch[i])),
+                             i);
+    }
 
     const bool fastSwitchAllowed = fastSwitchAllowedFor(i);
 
@@ -305,9 +347,10 @@ void PwmDevices::update() {
         stopRedrives[i] = 0;
       }
     } else if (!fastSwitchAllowed && fastSwitch[i] > 0) {
-      // High power is off, or the machine is tilted. Forget that the switch was
-      // closed and demand a fresh press before firing again: without this, a
-      // player still holding the button when power or tilt clears gets an
+      // High power is off, the machine is tilted or the output inhibited.
+      // Forget that the switch was closed and demand a fresh press before
+      // firing again: without this, a player still holding the button when
+      // power or tilt clears gets an
       // immediate flip, which is exactly what the maxPulseTime path already
       // guards against.
       fastSwitchClosed[i] = false;
@@ -441,7 +484,7 @@ bool PwmDevices::outputGateOpen(byte i) const {
 }
 
 bool PwmDevices::fastSwitchAllowedFor(byte i) const {
-  return outputGateOpen(i) && !tiltActive;
+  return outputGateOpen(i) && !tiltActive && !inhibited(i);
 }
 
 // The host's word that a game is running, or no longer is.
@@ -757,18 +800,20 @@ void PwmDevices::handleEvent(Event *event) {
       if (fastSwitch[i] == 0) {
         continue;
       }
-      analogWrite(port[i], 0);
-      deactivateOutput(i);
-      fastSwitchClosed[i] = false;
-      // Demand a fresh press: otherwise a player still holding the button gets
-      // an immediate flip the moment tilt clears.
-      fastSwitchWaitForRelease[i] = true;
+      dropFastSwitchOutput(i);
       CrossLinkDebugger::debug(
           "Tilt: deactivated fast-switch PWM device on port %d", port[i]);
     }
   }
 
   if (event->sourceId == EVENT_SOURCE_SWITCH) {
+    // Inhibit switches first, and whatever the gates say: an inhibit that
+    // closed while high power was off still holds once it is back.
+    for (byte i = 0; i < last; i++) {
+      if (inhibitSwitch[i] > 0 && inhibitSwitch[i] == (byte)event->eventId) {
+        noteInhibitSwitchState((bool)event->value, i);
+      }
+    }
     // A switch event was triggered or received. Activate or deactivate any
     // output configured as "fastSwitch" for that switch, and cut any output
     // this switch is a stop for. Each output behind its own gate: a board
@@ -783,8 +828,9 @@ void PwmDevices::handleEvent(Event *event) {
       // Stops first: if one switch both drives and stops an output, the
       // stop is the safety and has to win.
       handleStopSwitchEvent((byte)event->eventId, (bool)event->value, i);
-      // Stops still apply while tilted; firing does not.
-      if (!tiltActive && fastSwitch[i] == (byte)event->eventId) {
+      // Stops still apply while tilted or inhibited; firing does not.
+      if (!tiltActive && !inhibited(i) &&
+          fastSwitch[i] == (byte)event->eventId) {
         handleFastSwitchEvent((bool)event->value, i);
       }
     }

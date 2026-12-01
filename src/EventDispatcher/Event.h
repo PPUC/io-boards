@@ -139,6 +139,14 @@
 // ROM and the game-on solenoid entirely. The coin door, tilt and stopping the
 // board still cut it.
 #define CONFIG_TOPIC_BOARD_FLIPPER 100              //
+// Under CONFIG_TOPIC_PWM, sent before CONFIG_TOPIC_TYPE: a second switch that
+// inhibits this output's fast-flip, as the tilt switch inhibits every one. A
+// switch the host owns, on a board declared virtual: while it is closed the
+// output's own switch does not fire it, and closing it cuts the output and
+// demands a fresh press. The tilt switch applies as well; a command for the
+// output from the host still does. 0, or never sent: none. For a game that
+// switches the jets off for a mode and leaves the flippers and slings alone.
+#define CONFIG_TOPIC_INHIBIT_SWITCH 101             //
 
 // Whether a fast-flip output stays on for as long as its switch is closed - a
 // flipper - rather than firing a pulse - a sling, a jet. A flipper's power

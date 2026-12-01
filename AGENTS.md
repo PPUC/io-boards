@@ -441,6 +441,29 @@ What is given up: the flippers stay live between balls and through bonus
 count, a flipper coil test in the service menu does not fire them, and any ROM
 mode that turns the flippers off deliberately is lost.
 
+### Inhibit switches
+
+The tilt switch inhibits every fast-flip output. Since 0.5.10 an output can
+also name a switch of its own, `CONFIG_TOPIC_INHIBIT_SWITCH` under
+`CONFIG_TOPIC_PWM`, sent before `CONFIG_TOPIC_TYPE` (`inhibitSwitch` in
+`io-boards.yaml`). It is a switch the host owns on a board declared virtual,
+and it does to that one output what tilt does to all: while it is closed the
+output's fast-flip switch does not fire it, the closing edge cuts the output,
+and once it opens a switch still held closed waits for a release. A ROM-less
+game uses it to switch the pop bumpers off for a mode while the flippers and
+slings keep working (Trinity's Collect the Bounty).
+
+- Additive: tilt still applies to such an output. Commands from the host still
+  drive it, as during a tilt, so a ball search can kick a ball off a dead jet.
+- Ignored on an output without a fast-flip switch: there is nothing to inhibit.
+- Reconciled against the switch bitmap every update, like the fast-flip and
+  stop switches, so a missed edge does not leave the output dead or live.
+- Firmware before 0.5.10 ignores the key: the output simply stays live.
+  `../libppuc` warns when a board that should honour one reports an older
+  version.
+
+Covered by `test/test_inhibit_switch`.
+
 ## Switch Debounce Modes
 
 Configured per switch as `debounce` (ms) plus `debounceMode`, exported by
