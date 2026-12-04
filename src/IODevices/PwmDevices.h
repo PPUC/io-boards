@@ -81,6 +81,18 @@
 #define FAST_SWITCH_REFIRE_LOCKOUT_MS 100
 #endif
 
+// How long a flasher bulb on a PWM output stays on at most when its
+// configuration gives no maxPulseTime.
+//
+// A bulb held on cooks itself and its socket. The watchdogs only cut it when
+// the host stops polling; a host that keeps polling and leaves the flasher on -
+// a stuck ROM, a rules bug - did not. A flasher's maxPulseTime bounds it like a
+// coil's; this is the fallback for a configuration that has none. A flasher on
+// a WS2812 is an LED role, never a PWM output, and is not affected.
+#ifndef FLASHER_MAX_PULSE_FALLBACK_MS
+#define FLASHER_MAX_PULSE_FALLBACK_MS 1000
+#endif
+
 // How long board flippers stay on without hearing from the host.
 //
 // The host turns them on at game start and repeats that about once a second,
@@ -126,7 +138,7 @@ class PwmDevices : public HighPowerOffAware {
                         byte outputType = PWM_TYPE_SOLENOID,
                         bool ignoreGO = false, bool boardFl = false,
                         uint16_t coolDown = 0);
-  void registerFlasher(byte p, byte n, byte pow);
+  void registerFlasher(byte p, byte n, byte pow, uint16_t maxPT = 0);
   void registerLamp(byte p, byte n, byte pow);
 
   void update();

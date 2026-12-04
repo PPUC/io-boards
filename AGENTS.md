@@ -506,6 +506,23 @@ maximum pulse time, a stop switch, a kick, or `off()` when high power drops.
 
 Covered by `test/test_cool_down`.
 
+### Flasher bulbs
+
+A flasher bulb on a PWM output (`PWM_TYPE_FLASHER`) is bounded like a coil
+since 0.5.12: its `maxPulseTime` cuts it, and without one
+`FLASHER_MAX_PULSE_FALLBACK_MS` (1 s) does. Before, `registerFlasher()` set no
+bound at all, and a host that kept polling but left the flasher on - a stuck
+ROM, a rules bug - cooked the bulb and its socket; the watchdogs only cut it
+when polling stopped. After a cut it stays off until the host sends off and on
+again. A flasher on a WS2812 is an LED role and not affected.
+
+The shaker is not covered: core 1's `EffectsController` drives it
+(`WavePWMDevice`) from configured effects only, with no pulse limits, and the
+ROM's or the rules' coil commands do not reach it. Deferred with Road Show's
+pulse trains (ppuc `docs/STABILIZATION_PLAN.md` 4.10).
+
+Covered by `test/test_flasher_bound`.
+
 ## Switch Debounce Modes
 
 Configured per switch as `debounce` (ms) plus `debounceMode`, exported by

@@ -72,7 +72,7 @@ void PwmDevices::registerSolenoid(byte p, byte n, byte pow, uint16_t minPT,
   analogWrite(p, 0);
 }
 
-void PwmDevices::registerFlasher(byte p, byte n, byte pow) {
+void PwmDevices::registerFlasher(byte p, byte n, byte pow, uint16_t maxPT) {
   int index = findRegisteredOutput(PWM_TYPE_FLASHER, p, n);
   if (index < 0) {
     if (last >= MAX_PWM_OUTPUTS) return;
@@ -83,9 +83,13 @@ void PwmDevices::registerFlasher(byte p, byte n, byte pow) {
   number[index] = n;
   power[index] = pow;
   minPulseTime[index] = 0;
-  maxPulseTime[index] = 0;
+  // Bounded like a coil, see FLASHER_MAX_PULSE_FALLBACK_MS.
+  maxPulseTime[index] = maxPT > 0 ? maxPT : FLASHER_MAX_PULSE_FALLBACK_MS;
   holdPower[index] = 0;
   holdPowerActivationTime[index] = 0;
+  coolDownTime[index] = 0;
+  deactivatedAt[index] = 0;
+  coolDownPending[index] = false;
   ignoreGameOn[index] = false;
   romOn[index] = false;
   boardFlipper[index] = false;

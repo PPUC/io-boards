@@ -354,7 +354,7 @@ void IOBoardController::registerPwmOutput(byte pwmType) {
       activePwmDevices = true;
       break;
     case PWM_TYPE_FLASHER:  // Flasher
-      _pwmDevices->registerFlasher((byte)port, number, power);
+      _pwmDevices->registerFlasher((byte)port, number, power, maxPulseTime);
       activePwmDevices = true;
       break;
     case PWM_TYPE_LAMP:  // Lamp
