@@ -480,6 +480,26 @@ delayed by the host, the buttons only inputs in a video mode.
 
 Covered by `test/test_fast_flip_control`.
 
+### Cool-down
+
+`maxPulseTime` bounds one pulse; nothing bounded how soon the next one came.
+A ROM or rules that fire a coil again and again (Road Show's eyes, whose ROM
+keeps a heat counter of its own) could cook it. `CONFIG_TOPIC_COOL_DOWN_TIME`
+(under `CONFIG_TOPIC_PWM`, since 0.5.12) keeps a solenoid or motor off for that
+many milliseconds after every activation, however it ended: the host's off, the
+maximum pulse time, a stop switch, a kick, or `off()` when high power drops.
+
+- A ROM or rules request in that time waits for its end and goes on then if
+  the ROM still wants it (`romOn`), behind the same gates as a fresh request;
+  an off before that cancels it.
+- A fast-flip switch closing in it is ignored and has to open and close again,
+  as after the re-fire lockout. Never give a flipper winding one: a player
+  presses again at once. libppuc refuses that.
+- 0 means no cool-down. Firmware before 0.5.12 ignores the key, so the
+  protection is silently missing there.
+
+Covered by `test/test_cool_down`.
+
 ## Switch Debounce Modes
 
 Configured per switch as `debounce` (ms) plus `debounceMode`, exported by

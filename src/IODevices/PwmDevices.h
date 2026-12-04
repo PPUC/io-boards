@@ -119,7 +119,8 @@ class PwmDevices : public HighPowerOffAware {
                         uint16_t maxPT, byte hP, uint16_t hPAT, byte fS,
                         byte sS1 = 0, byte sS2 = 0,
                         byte outputType = PWM_TYPE_SOLENOID,
-                        bool ignoreGO = false, bool boardFl = false);
+                        bool ignoreGO = false, bool boardFl = false,
+                        uint16_t coolDown = 0);
   void registerFlasher(byte p, byte n, byte pow);
   void registerLamp(byte p, byte n, byte pow);
 
@@ -159,6 +160,14 @@ class PwmDevices : public HighPowerOffAware {
   uint16_t maxPulseTime[MAX_PWM_OUTPUTS] = {0};
   byte holdPower[MAX_PWM_OUTPUTS] = {0};
   uint16_t holdPowerActivationTime[MAX_PWM_OUTPUTS] = {0};
+  // How long a solenoid or motor stays off after it was on, whatever asks for
+  // it, see CONFIG_TOPIC_COOL_DOWN_TIME. 0 means no cool-down.
+  uint16_t coolDownTime[MAX_PWM_OUTPUTS] = {0};
+  // When it last went off, for the cool-down. 0 means not since registration.
+  uint32_t deactivatedAt[MAX_PWM_OUTPUTS] = {0};
+  // The ROM asked for it during the cool-down: it goes on when the cool-down
+  // is over, if the ROM still wants it then.
+  bool coolDownPending[MAX_PWM_OUTPUTS] = {0};
   byte fastSwitch[MAX_PWM_OUTPUTS] = {0};
   // Switches that cut this output the moment they close. A flipper's EOS, or
   // the switch at the end of a motor's travel. 0 means unused.
@@ -205,6 +214,11 @@ class PwmDevices : public HighPowerOffAware {
   bool isRomCopyOfFastSwitchPulse(bool targetState, byte i) const;
   bool fastSwitchHoldsAnOutput(byte i) const;
   bool inRefireLockout(byte i) const;
+  // Whether output i is still cooling down from its last activation, see
+  // CONFIG_TOPIC_COOL_DOWN_TIME.
+  bool inCoolDown(byte i) const;
+  // Fires a request that waited for the cool-down, if the ROM still wants it.
+  void firePendingAfterCoolDown(byte i);
   bool isKickOutput(byte i) const;
   uint16_t kickLengthMs(byte i) const;
   void noteFastSwitchState(bool switchClosed, byte i);

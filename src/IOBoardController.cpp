@@ -214,6 +214,7 @@ void IOBoardController::clearConfiguredState() {
   stopSwitch2 = 0;
   ignoreGameOn = false;
   boardFlipper = false;
+  coolDownTime = 0;
   type = 0;
   resetTimer = 0;
 
@@ -349,7 +350,7 @@ void IOBoardController::registerPwmOutput(byte pwmType) {
                                     maxPulseTime, holdPower,
                                     holdPowerActivationTime, fastSwitch,
                                     stopSwitch1, stopSwitch2, PWM_TYPE_SOLENOID,
-                                    ignoreGameOn, boardFlipper);
+                                    ignoreGameOn, boardFlipper, coolDownTime);
       activePwmDevices = true;
       break;
     case PWM_TYPE_FLASHER:  // Flasher
@@ -368,7 +369,7 @@ void IOBoardController::registerPwmOutput(byte pwmType) {
                                     maxPulseTime, holdPower,
                                     holdPowerActivationTime, fastSwitch,
                                     stopSwitch1, stopSwitch2, PWM_TYPE_MOTOR,
-                                    ignoreGameOn);
+                                    ignoreGameOn, false, coolDownTime);
       activePwmDevices = true;
       break;
     case PWM_TYPE_SHAKER:  // Shaker
@@ -487,6 +488,7 @@ void IOBoardController::handleEvent(ConfigEvent *event) {
             stopSwitch2 = 0;
             ignoreGameOn = false;
             boardFlipper = false;
+            coolDownTime = 0;
             break;
           case CONFIG_TOPIC_NUMBER:
             number = event->value;
@@ -532,6 +534,9 @@ void IOBoardController::handleEvent(ConfigEvent *event) {
             break;
           case CONFIG_TOPIC_BOARD_FLIPPER:
             boardFlipper = event->value != 0;
+            break;
+          case CONFIG_TOPIC_COOL_DOWN_TIME:
+            coolDownTime = event->value;
             break;
           case CONFIG_TOPIC_TYPE:
             registerPwmOutput((byte)event->value);

@@ -1,7 +1,6 @@
 #include "PwmDevices.h"
 
 #include "../BoardDiagnostics.h"
-
 #include "EventDispatcher/CrossLinkDebugger.h"
 
 int PwmDevices::findRegisteredOutput(byte outputType, byte p, byte n) const {
@@ -17,7 +16,8 @@ int PwmDevices::findRegisteredOutput(byte outputType, byte p, byte n) const {
 void PwmDevices::registerSolenoid(byte p, byte n, byte pow, uint16_t minPT,
                                   uint16_t maxPT, byte hP, uint16_t hPAT,
                                   byte fS, byte sS1, byte sS2, byte outputType,
-                                  bool ignoreGO, bool boardFl) {
+                                  bool ignoreGO, bool boardFl,
+                                  uint16_t coolDown) {
   int index = findRegisteredOutput(outputType, p, n);
   if (index < 0) {
     if (last >= MAX_PWM_OUTPUTS) return;
@@ -41,6 +41,9 @@ void PwmDevices::registerSolenoid(byte p, byte n, byte pow, uint16_t minPT,
   maxPulseTime[index] = maxPT;
   holdPower[index] = hP;
   holdPowerActivationTime[index] = hPAT;
+  coolDownTime[index] = coolDown;
+  deactivatedAt[index] = 0;
+  coolDownPending[index] = false;
   fastSwitch[index] = fS;
   stopSwitch[index][0] = sS1;
   stopSwitch[index][1] = sS2;
@@ -139,6 +142,12 @@ void PwmDevices::registerLamp(byte p, byte n, byte pow) {
 
 void PwmDevices::off() {
   for (uint8_t i = 0; i < last; i++) {
+    // Off is no reason to skip the cool-down: high power can come back at once.
+    if (activated[i] > 0) {
+      const uint32_t now = millis();
+      deactivatedAt[i] = now != 0 ? now : 1;
+    }
+    coolDownPending[i] = false;
     // Turn off PWM output.
     analogWrite(port[i], 0);
     activated[i] = 0;
@@ -159,6 +168,9 @@ void PwmDevices::reset() {
     maxPulseTime[i] = 0;
     holdPower[i] = 0;
     holdPowerActivationTime[i] = 0;
+    coolDownTime[i] = 0;
+    deactivatedAt[i] = 0;
+    coolDownPending[i] = false;
     ignoreGameOn[i] = false;
     boardFlipper[i] = false;
     fastFlipOff[i] = false;
@@ -186,6 +198,9 @@ void PwmDevices::deactivateOutput(byte i) {
   if (activated[i] > 0 && fastSwitchManagedActive[i]) {
     // 0 means "never", and millis() can be 0 right after boot.
     fastSwitchPulseEndedAt[i] = _ms != 0 ? _ms : 1;
+  }
+  if (activated[i] > 0) {
+    deactivatedAt[i] = _ms != 0 ? _ms : 1;
   }
   analogWrite(port[i], 0);
   activated[i] = 0;
@@ -289,8 +304,7 @@ void PwmDevices::refreshStopSwitches(byte i) {
 void PwmDevices::update() {
   _ms = millis();
 
-  if (flippersEnabled &&
-      _ms - flippersEnabledAt > FLIPPER_ENABLE_TIMEOUT_MS) {
+  if (flippersEnabled && _ms - flippersEnabledAt > FLIPPER_ENABLE_TIMEOUT_MS) {
     // The host is gone. Off, as if it had said so; the next repeat that does
     // arrive turns them on again and waits for a fresh press.
     CrossLinkDebugger::debug(
@@ -303,6 +317,7 @@ void PwmDevices::update() {
   // Iterate over all outputs.
   for (byte i = 0; i < last; i++) {
     refreshStopSwitches(i);
+    firePendingAfterCoolDown(i);
 
     const bool fastSwitchAllowed = fastSwitchAllowedFor(i);
 
@@ -348,7 +363,7 @@ void PwmDevices::update() {
             port[i], stopRedrives[i]);
         continue;
       }
-      if (inRefireLockout(i)) {
+      if (inRefireLockout(i) || inCoolDown(i)) {
         continue;
       }
       stopRedrives[i]++;
@@ -376,8 +391,9 @@ void PwmDevices::update() {
           fastSwitchWaitForRelease[i] = true;
         }
         deactivateOutput(i);
-        CrossLinkDebugger::debug("Ended the kick of PWM device on port %d after %dms",
-                                 port[i], timePassed);
+        CrossLinkDebugger::debug(
+            "Ended the kick of PWM device on port %d after %dms", port[i],
+            timePassed);
       } else if ((maxPulseTime[i] > 0) && (timePassed > maxPulseTime[i])) {
         // Enforce the maximum pulse time even if the fast-flip switch remains
         // closed. A new physical release/close cycle is required to fire
@@ -591,6 +607,19 @@ void PwmDevices::updateSolenoidOrFlasher(bool targetState, byte i) {
     return;
   }
 
+  if (!targetState) {
+    coolDownPending[i] = false;
+  }
+
+  if (targetState && activated[i] == 0 && inCoolDown(i)) {
+    // Too soon after its last activation. It goes on once the cool-down is
+    // over, if the ROM still wants it then; an "off" before that cancels it.
+    coolDownPending[i] = true;
+    CrossLinkDebugger::debug(
+        "Delayed activation of PWM device on port %d: cooling down", port[i]);
+    return;
+  }
+
   if (targetState && activated[i] == 0) {
     // Event received to activate the output and output isn't activated already.
     // Activate it!
@@ -701,6 +730,27 @@ bool PwmDevices::inRefireLockout(byte i) const {
          !fastSwitchHoldsAnOutput(i);
 }
 
+bool PwmDevices::inCoolDown(byte i) const {
+  return coolDownTime[i] > 0 && deactivatedAt[i] != 0 &&
+         (_ms - deactivatedAt[i]) < coolDownTime[i];
+}
+
+// The ROM asked during the cool-down and has not taken it back. Through the
+// same path as a fresh request, behind the same gates as restoreRomOutputs():
+// the pulse limits, the stop switches and the ROM-copy filter all apply.
+void PwmDevices::firePendingAfterCoolDown(byte i) {
+  if (!coolDownPending[i] || inCoolDown(i)) {
+    return;
+  }
+  coolDownPending[i] = false;
+  if (!romOn[i] || boardControlled(i) || activated[i] > 0) {
+    return;
+  }
+  if (highPowerAvailable() || (ignoreGameOn[i] && gameOnExemptAvailable())) {
+    updateSolenoidOrFlasher(true, i);
+  }
+}
+
 void PwmDevices::handleFastSwitchEvent(bool switchClosed, byte i) {
   noteFastSwitchState(switchClosed, i);
 
@@ -743,6 +793,15 @@ void PwmDevices::handleFastSwitchEvent(bool switchClosed, byte i) {
     CrossLinkDebugger::debug(
         "Ignored fast-switch activation on port %d: stopped by a switch",
         port[i]);
+    return;
+  }
+
+  if (activated[i] == 0 && inCoolDown(i)) {
+    // A switch that closes during the cool-down is ignored, and must open and
+    // close again: firing it later would be a kick nobody asked for any more.
+    fastSwitchWaitForRelease[i] = true;
+    CrossLinkDebugger::debug(
+        "Ignored fast-switch activation on port %d: cooling down", port[i]);
     return;
   }
 

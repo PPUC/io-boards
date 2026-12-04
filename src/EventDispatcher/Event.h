@@ -153,6 +153,14 @@
 // ROM and the game-on solenoid entirely. The coin door, tilt and stopping the
 // board still cut it.
 #define CONFIG_TOPIC_BOARD_FLIPPER 100              //
+// Under CONFIG_TOPIC_PWM, sent before CONFIG_TOPIC_TYPE: how many milliseconds
+// a solenoid or motor stays off after it was on, whoever asks for it. A ROM or
+// rules request in that time waits for its end and goes on then if it still
+// stands; a fast-flip switch closing in it is ignored until it opens again. A
+// coil the game re-fires again and again (the eyes on Road Show) cannot
+// overheat, whatever the host does. 0, or a firmware that does not know the
+// key (before 0.5.12), means no cool-down.
+#define CONFIG_TOPIC_COOL_DOWN_TIME 101             //
 
 // Whether a fast-flip output stays on for as long as its switch is closed - a
 // flipper - rather than firing a pulse - a sling, a jet. A flipper's power
