@@ -72,6 +72,11 @@
 // and one hit became a burst of twenty. A ball cannot come back to the same
 // sling this fast. Only for an output its switch fires, never for a flipper,
 // which a player may press again at once.
+//
+// The fallback only: an output with a cool-down (CONFIG_TOPIC_COOL_DOWN_TIME)
+// uses that instead, also a shorter one. The config tool proposes 100 ms for
+// every sling and jet and warns without one; this holds when somebody ignores
+// the warning or edits the files by hand.
 #ifndef FAST_SWITCH_REFIRE_LOCKOUT_MS
 #define FAST_SWITCH_REFIRE_LOCKOUT_MS 100
 #endif

@@ -723,9 +723,10 @@ uint16_t PwmDevices::kickLengthMs(byte i) const {
 }
 
 // A sling or a jet whose kick ended moments ago, see
-// FAST_SWITCH_REFIRE_LOCKOUT_MS.
+// FAST_SWITCH_REFIRE_LOCKOUT_MS. Only the fallback: a configured cool-down
+// replaces it, also when it is shorter.
 bool PwmDevices::inRefireLockout(byte i) const {
-  return fastSwitchPulseEndedAt[i] != 0 &&
+  return coolDownTime[i] == 0 && fastSwitchPulseEndedAt[i] != 0 &&
          (_ms - fastSwitchPulseEndedAt[i]) < FAST_SWITCH_REFIRE_LOCKOUT_MS &&
          !fastSwitchHoldsAnOutput(i);
 }
@@ -796,21 +797,14 @@ void PwmDevices::handleFastSwitchEvent(bool switchClosed, byte i) {
     return;
   }
 
-  if (activated[i] == 0 && inCoolDown(i)) {
-    // A switch that closes during the cool-down is ignored, and must open and
-    // close again: firing it later would be a kick nobody asked for any more.
+  if (activated[i] == 0 && (inCoolDown(i) || inRefireLockout(i))) {
+    // Too soon after the last activation: the configured cool-down, or for a
+    // sling or a jet without one the fallback lockout. Ignored, and the switch
+    // must open and close again: the leaf still reading closed afterwards is
+    // the same chatter, and firing it later would be a kick nobody asked for.
     fastSwitchWaitForRelease[i] = true;
     CrossLinkDebugger::debug(
-        "Ignored fast-switch activation on port %d: cooling down", port[i]);
-    return;
-  }
-
-  if (inRefireLockout(i)) {
-    // And wait for a release: the leaf still reading closed once the lockout
-    // is over is the same chatter, and must not be re-driven into a kick.
-    fastSwitchWaitForRelease[i] = true;
-    CrossLinkDebugger::debug(
-        "Ignored fast-switch activation on port %d: its last kick just ended",
+        "Ignored fast-switch activation on port %d: too soon after the last",
         port[i]);
     return;
   }

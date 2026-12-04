@@ -334,8 +334,9 @@ A sling or a jet - a solenoid with a fast-flip switch that holds no output on
 its button - kicks for a fixed time (`isKickOutput()`, `kickLengthMs()`): its
 `minPulseTime`, or `FAST_SWITCH_KICK_DEFAULT_MS` (30) when that is 0, capped by
 `maxPulseTime`. Its switch opening does not end the kick; a switch still closed
-at the end waits for a release, and `FAST_SWITCH_REFIRE_LOCKOUT_MS` still
-applies after it. Covered by `test/test_fast_flip_rom_copy`. Before 0.5.5 a
+at the end waits for a release, and its cool-down applies after it: the
+configured `coolDownTime`, or without one `FAST_SWITCH_REFIRE_LOCKOUT_MS` (100)
+as a fallback (see Cool-down below). Covered by `test/test_fast_flip_rom_copy`. Before 0.5.5 a
 kick lasted as long as the switch read closed, which made a chattering leaf a
 full `maxPulseTime` kick and a glancing hit a few milliseconds.
 
@@ -492,11 +493,16 @@ maximum pulse time, a stop switch, a kick, or `off()` when high power drops.
 - A ROM or rules request in that time waits for its end and goes on then if
   the ROM still wants it (`romOn`), behind the same gates as a fresh request;
   an off before that cancels it.
-- A fast-flip switch closing in it is ignored and has to open and close again,
-  as after the re-fire lockout. Never give a flipper winding one: a player
-  presses again at once. libppuc refuses that.
-- 0 means no cool-down. Firmware before 0.5.12 ignores the key, so the
-  protection is silently missing there.
+- A fast-flip switch closing in it is ignored and has to open and close again.
+  Never give a flipper winding one: a player presses again at once. libppuc
+  refuses that.
+- One mechanism with the re-fire lockout of a sling or a jet: their cool-down
+  is the configured value, also a shorter one (80 ms is fine), and only
+  without one the board falls back to `FAST_SWITCH_REFIRE_LOCKOUT_MS` (100),
+  for a configuration that ignored the warnings or was edited by hand. The
+  config tool proposes 100 ms and warns without a value; libppuc warns too.
+- 0 means no cool-down (the fallback for a sling or a jet). Firmware before
+  0.5.12 ignores the key.
 
 Covered by `test/test_cool_down`.
 

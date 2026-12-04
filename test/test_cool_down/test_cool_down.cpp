@@ -179,6 +179,51 @@ void test_the_cool_down_survives_power_dropping(void) {
   TEST_ASSERT_TRUE(CoilIsOn());
 }
 
+// A sling: fired by its switch, a 30 ms kick (the board's default length).
+void RegisterSling(uint16_t coolDown) {
+  g_pwm->registerSolenoid(kPort, kCoilNumber, kPower, 0, /*maxPT*/ 100, 0, 0,
+                          kSwitch, 0, 0, PWM_TYPE_SOLENOID, false, false,
+                          coolDown);
+}
+
+// Hits the sling, lets the kick end and the leaf open, and waits `gap` ms
+// after the kick before the next hit. Whether that hit fires.
+bool SecondHitFires(uint32_t gap) {
+  SendSwitch(kSwitch, 1);
+  Tick(30);  // the kick ends
+  SendSwitch(kSwitch, 0);
+  Tick(gap);
+  SendSwitch(kSwitch, 1);
+  return CoilIsOn();
+}
+
+void test_a_sling_without_a_cool_down_keeps_the_100_ms_fallback(void) {
+  RegisterSling(0);
+  PowerOn();
+  TEST_ASSERT_FALSE_MESSAGE(SecondHitFires(90),
+                            "the fallback lockout must hold for 100 ms");
+}
+
+void test_a_sling_fires_again_after_the_fallback(void) {
+  RegisterSling(0);
+  PowerOn();
+  TEST_ASSERT_TRUE(SecondHitFires(110));
+}
+
+void test_a_shorter_cool_down_replaces_the_fallback(void) {
+  // 80 ms configured: the board takes it, below its own 100 ms fallback.
+  RegisterSling(80);
+  PowerOn();
+  TEST_ASSERT_TRUE_MESSAGE(SecondHitFires(90),
+                           "a configured 80 ms must replace the 100 ms");
+}
+
+void test_a_shorter_cool_down_still_holds_for_its_length(void) {
+  RegisterSling(80);
+  PowerOn();
+  TEST_ASSERT_FALSE(SecondHitFires(60));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_without_a_cool_down_the_coil_fires_again_at_once);
@@ -188,5 +233,9 @@ int main(int, char**) {
   RUN_TEST(test_a_request_after_the_cool_down_fires_at_once);
   RUN_TEST(test_a_fast_switch_in_the_cool_down_waits_for_a_release);
   RUN_TEST(test_the_cool_down_survives_power_dropping);
+  RUN_TEST(test_a_sling_without_a_cool_down_keeps_the_100_ms_fallback);
+  RUN_TEST(test_a_sling_fires_again_after_the_fallback);
+  RUN_TEST(test_a_shorter_cool_down_replaces_the_fallback);
+  RUN_TEST(test_a_shorter_cool_down_still_holds_for_its_length);
   return UNITY_END();
 }
