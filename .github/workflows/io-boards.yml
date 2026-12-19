@@ -139,13 +139,16 @@ jobs:
           echo "build id ${BUILD_ID}"
           PLATFORMIO_BUILD_FLAGS="-DPPUC_BUILD_ID=${BUILD_ID}UL" pio run -e ${{ matrix.controller }}
 
-      - name: Simulate the switch readers
-        # Runs the PIO switch readers as pioasm assembled them, which is why it
-        # is here and not in the test job: the .pio.h headers only exist after
-        # a firmware build. Every build generates all of them, so one board is
-        # enough.
+      - name: Run the PIO programs on the interpreter
+        # Every PIO program as pioasm assembled it, on the board simulator's
+        # PIO interpreter with a virtual clock (sim/tests/pio_tests.cpp), which
+        # is why it is here and not in the test job: the .pio.h headers only
+        # exist after a firmware build. Every build generates all of them, so
+        # one board is enough.
         if: matrix.controller == 'IO_16_8_1'
-        run: python3 tools/simulate-switch-readers.py
+        run: |
+          pio run -e pio_tests
+          .pio/build/pio_tests/program
 
       - name: Build the board simulator and run its tests
         # The firmware above, built for the host against sim/hal/, one
@@ -158,6 +161,8 @@ jobs:
           sim/build.sh
           pio run -e sim_tests
           .pio/build/sim_tests/program sim/bin
+          # Again with every board's PIO programs on the interpreter.
+          PPUC_SIM_ARGS="--pio all" .pio/build/sim_tests/program sim/bin
 
       - name: Upload the board simulator
         if: matrix.controller == 'IO_16_8_1'

@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "BoardPins.h"
 #include "PPUC.h"
 #include "PPUCBoardTypes.h"
 #include "hardware/irq.h"
@@ -57,12 +58,19 @@ std::recursive_mutex g_irq;
 uint8_t g_address = 0;
 uint32_t g_analogRange = 255;
 
-// --- Inputs -----------------------------------------------------------------
-std::mutex g_inputMutex;
-uint32_t g_inputLevels = 0xFFFFFFFFu;  // pulled up
-uint8_t g_matrixRows = 0;
-bool g_matrixActiveLow = false;
-bool g_matrixClosed[256] = {false};
+// --- Inputs and the PIO mode ------------------------------------------------
+// What the pads read (sim/pio/BoardPins.h), in both modes.
+pio::BoardPins g_pins(kProfile);
+// PIO mode: the state machines run the real programs on the interpreter
+// (sim/pio/PioEngine.h) instead of being modelled by their role.
+bool g_pioMode = false;
+pio::Chip g_chip;
+uint64_t g_lastPioTickUs = 0;
+// State machine cycles the interpreter may run per tick of about 1 ms. A
+// program that would need more runs slower than real time, which none of them
+// notices: they poll.
+constexpr double kPioBudgetCycles = 40000;
+constexpr double kSysMhz = 200;
 
 // --- Serial1 ----------------------------------------------------------------
 // The receive FIFO is a lock-free single-producer, single-consumer ring like
@@ -165,22 +173,21 @@ void PushAndInterrupt(uint8_t block, uint8_t smIndex, uint32_t word,
   }
 }
 
-uint32_t Levels() {
-  std::lock_guard<std::mutex> lock(g_inputMutex);
-  return g_inputLevels;
-}
+uint32_t Levels() { return g_pins.Levels(0, 0); }
 
 // The word the 4-column matrix's row reader pushes: bit
 // (columns - 1 - column) * rows + row, raw polarity (SwitchMatrix.cpp).
 uint32_t MatrixRowsWord() {
-  std::lock_guard<std::mutex> lock(g_inputMutex);
   const uint8_t columns = kProfile.matrix.columns;
+  const uint8_t rows = g_pins.rows();
+  const bool activeLow = g_pins.activeLow();
   uint32_t word = 0;
   for (uint8_t column = 0; column < columns; column++) {
-    for (uint8_t row = 0; row < g_matrixRows; row++) {
-      const bool closed = g_matrixClosed[column * g_matrixRows + row];
-      const bool rawBit = g_matrixActiveLow ? !closed : closed;
-      if (rawBit) word |= 1u << ((columns - 1 - column) * g_matrixRows + row);
+    const uint32_t seen = g_pins.RowsSeenFromColumn(column);
+    for (uint8_t row = 0; row < rows; row++) {
+      const bool connected = (seen >> row) & 1u;
+      if (connected != activeLow)
+        word |= 1u << ((columns - 1 - column) * rows + row);
     }
   }
   return word;
@@ -189,13 +196,11 @@ uint32_t MatrixRowsWord() {
 // One sample of the strobed matrix: the strobe pattern in the low strobeSpan
 // bits, the sixteen returns above (StrobedSwitchMatrixLogic::decode()).
 uint32_t StrobedWord(uint8_t column) {
-  std::lock_guard<std::mutex> lock(g_inputMutex);
   const auto& p = kProfile.strobedMatrix;
-  uint32_t returns = 0;
-  for (uint8_t row = 0; row < g_matrixRows && row < 16; row++) {
-    if (g_matrixClosed[column * g_matrixRows + row]) returns |= 1u << row;
-  }
-  if (g_matrixActiveLow) returns = ~returns & 0xFFFFu;
+  const uint8_t rows = g_pins.rows();
+  uint32_t returns = g_pins.RowsSeenFromColumn(column) &
+                     (rows >= 16 ? 0xFFFFu : ((1u << rows) - 1u));
+  if (g_pins.activeLow()) returns = ~returns & 0xFFFFu;
   const uint32_t pattern = 1u << (p.strobePins[column] - p.strobeBasePin);
   return pattern | (returns << p.strobeSpan);
 }
@@ -239,6 +244,70 @@ struct QueueImpl {
 // sim:: harness interface
 // ============================================================================
 
+// PIO mode: raises the interrupts the state machines assert, and lets a
+// handler clear its flag through the `irq` register, as on the chip.
+void DeliverPioInterrupts() {
+  for (uint8_t b = 0; b < NUM_PIOS; b++) {
+    pio::Block& block = g_chip.block[b];
+    for (uint8_t line = 0; line < 2; line++) {
+      const int num = 7 + b * 2 + line;
+      for (int round = 0; round < 8; round++) {
+        bool asserted = false;
+        for (uint8_t source = 0; source < 12; source++) {
+          if (!g_blocks[b].irqSource[line][source]) continue;
+          if (source >= 8) {
+            asserted |= (block.irqFlags >> (source - 8)) & 1u;
+          } else if (source < 4) {
+            asserted |= !block.sm[source].rx.empty();
+          } else {
+            const pio::StateMachine& sm = block.sm[source - 4];
+            asserted |= sm.tx.size() < sm.txCapacity();
+          }
+        }
+        const auto handler = g_irqHandlers.find(num);
+        if (!asserted || handler == g_irqHandlers.end() || !handler->second ||
+            !g_irqEnabled[num]) {
+          break;
+        }
+        handler->second();
+        if (g_simPio[b].irq) {
+          block.irqFlags &= (uint8_t)~g_simPio[b].irq;
+          g_simPio[b].irq = 0;
+        }
+      }
+    }
+  }
+}
+
+// PIO mode: the interpreter's share of one tick, in slices of a microsecond of
+// its virtual clock with the interrupts delivered between them.
+void RunPio(uint64_t minUs = 0) {
+  const uint64_t now = sim::NowUs();
+  uint64_t elapsed = g_lastPioTickUs ? now - g_lastPioTickUs : 1000;
+  g_lastPioTickUs = now;
+  if (elapsed > 3000) elapsed = 3000;
+  if (elapsed < minUs) elapsed = minUs;
+  double rate = 0;  // state machine cycles per microsecond
+  for (const auto& b : g_chip.block)
+    for (const auto& sm : b.sm)
+      if (sm.enabled) rate += kSysMhz / sm.cfg.clkdiv;
+  if (rate == 0) return;
+  const double virtualUs =
+      std::min<double>((double)elapsed, kPioBudgetCycles / rate);
+  try {
+    for (double t = 0; t < virtualUs; t += 1.0) {
+      g_chip.Run(kSysMhz);
+      DeliverPioInterrupts();
+    }
+  } catch (const pio::PioUnsupported& e) {
+    fprintf(
+        stderr,
+        "PIO mode: unsupported instruction, extend sim/pio/PioEngine.cpp: %s\n",
+        e.what());
+    _exit(4);
+  }
+}
+
 namespace sim {
 
 void Install(const Hooks& hooks) { g_hooks = hooks; }
@@ -260,7 +329,10 @@ uint64_t NowUs() {
 void BusReceive(const uint8_t* data, size_t size) {
   for (size_t i = 0; i < size; i++) {
     const size_t head = g_rxHead.load(std::memory_order_relaxed);
-    if (!g_rxOpen || RxLevel() >= g_rxCapacity) {
+    // A closed UART hears nothing (a board still booting); that is no
+    // overflow. A full FIFO loses the byte, as on the chip.
+    if (!g_rxOpen) continue;
+    if (RxLevel() >= g_rxCapacity) {
       g_rxDropped++;
       continue;
     }
@@ -289,29 +361,61 @@ bool WaitForBusBytes(uint32_t us) {
 
 uint32_t BusRxDropped() { return g_rxDropped; }
 
-void SetInputLevel(uint8_t pin, bool high) {
-  std::lock_guard<std::mutex> lock(g_inputMutex);
-  if (high)
-    g_inputLevels |= 1u << pin;
-  else
-    g_inputLevels &= ~(1u << pin);
+// An input that changes is sampled at once, as the PIO would within
+// microseconds, rather than on the next tick: a tick that comes late on a busy
+// host would otherwise stretch a glitch past a debounce window.
+static void SampleNow() {
+  std::lock_guard<std::recursive_mutex> irq(g_irq);
+  if (g_pioMode) {
+    RunPio(20);
+  } else {
+    PioTick();
+  }
 }
 
-bool InputLevel(uint8_t pin) { return (Levels() >> pin) & 1u; }
+void SetInputLevel(uint8_t pin, bool high) {
+  g_pins.SetInput(pin, high);
+  SampleNow();
+}
+
+bool InputLevel(uint8_t pin) {
+  if (g_pioMode) {
+    std::lock_guard<std::recursive_mutex> irq(g_irq);
+    return (g_chip.Levels() >> pin) & 1u;
+  }
+  return (Levels() >> pin) & 1u;
+}
 
 void SetMatrixGeometry(uint8_t rows, bool activeLow) {
-  std::lock_guard<std::mutex> lock(g_inputMutex);
-  g_matrixRows = rows;
-  g_matrixActiveLow = activeLow;
+  g_pins.SetMatrixGeometry(rows, activeLow);
+}
+void SetMatrixClosed(uint8_t position, bool closed) {
+  g_pins.SetMatrixClosed(position, closed);
+  SampleNow();
+}
+void SetDiodes(bool fitted) { g_pins.SetDiodes(fitted); }
+
+void SetPioMode(bool on) {
+  g_pioMode = on;
+  g_chip.model = &g_pins;
+  if (kProfile.has(ppuc::board::kCapLampMatrix)) {
+    // The lamp matrix's pads, as its program drives them, go where the FIFO
+    // mode's column words go.
+    g_chip.onOutputs = [](uint32_t values, uint32_t driven) {
+      if (g_hooks.lampWord)
+        g_hooks.lampWord(values & driven & kProfile.lampPins);
+    };
+  }
 }
 
-void SetMatrixClosed(uint8_t position, bool closed) {
-  std::lock_guard<std::mutex> lock(g_inputMutex);
-  g_matrixClosed[position] = closed;
-}
+bool PioMode() { return g_pioMode; }
 
 void PioTick() {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
+  if (g_pioMode) {
+    RunPio();
+    return;
+  }
   const uint64_t now = NowUs();
   for (uint8_t b = 0; b < NUM_PIOS; b++) {
     for (uint8_t i = 0; i < NUM_PIO_STATE_MACHINES; i++) {
@@ -614,7 +718,16 @@ void gpio_put(uint gpio, bool value) {
 }
 bool gpio_get(uint gpio) { return sim::InputLevel((uint8_t)gpio); }
 void gpio_set_dir(uint, bool) {}
-void gpio_set_function(uint, enum gpio_function) {}
+void gpio_set_function(uint gpio, enum gpio_function fn) {
+  // A pad taken from the PIO (the watchdog's forced low) no longer carries
+  // what a state machine drives.
+  std::lock_guard<std::recursive_mutex> irq(g_irq);
+  const uint32_t bit = 1u << gpio;
+  g_chip.block[0].pinsOwned &= ~bit;
+  g_chip.block[1].pinsOwned &= ~bit;
+  if (fn == GPIO_FUNC_PIO0) g_chip.block[0].pinsOwned |= bit;
+  if (fn == GPIO_FUNC_PIO1) g_chip.block[1].pinsOwned |= bit;
+}
 void gpio_pull_up(uint) {}
 void gpio_pull_down(uint) {}
 void gpio_disable_pulls(uint) {}
@@ -622,6 +735,10 @@ void gpio_disable_pulls(uint) {}
 // --- PIO --------------------------------------------------------------------
 
 PIO pio_get_instance(uint instance) { return &g_simPio[instance]; }
+
+// Both modes keep the instruction memory's bookkeeping and the role of every
+// state machine; the PIO mode also hands everything to the interpreter, whose
+// FIFOs are then the ones the firmware talks to.
 
 static uint32_t ProgramMask(uint offset, uint8_t length) {
   const uint32_t bits = length >= 32 ? 0xFFFFFFFFu : ((1u << length) - 1u);
@@ -648,6 +765,8 @@ uint pio_add_program(PIO pio, const pio_program_t* program) {
     if ((block.used & mask) == 0) {
       block.used |= mask;
       block.programAt[(uint)offset] = RoleOf(program);
+      g_chip.block[pio->index].Load(program->instructions, program->length,
+                                    (uint8_t)offset);
       return (uint)offset;
     }
   }
@@ -682,6 +801,7 @@ void pio_sm_claim(PIO pio, uint sm) {
 void pio_sm_unclaim(PIO pio, uint sm) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
   g_blocks[pio->index].sm[sm] = StateMachine();
+  g_chip.block[pio->index].SetEnabled((uint8_t)sm, false);
 }
 
 void pio_remove_program_and_unclaim_sm(const pio_program_t* program, PIO pio,
@@ -708,21 +828,50 @@ int pio_sm_init(PIO pio, uint sm, uint initialPc, const pio_sm_config* config) {
   for (const auto& entry : block.programAt) {
     if (entry.first <= initialPc) s.role = entry.second;
   }
+  g_chip.block[pio->index].SetEnabled((uint8_t)sm, false);
+  g_chip.block[pio->index].Init((uint8_t)sm, (uint8_t)initialPc, *config);
   return 0;
 }
 
 void pio_sm_set_enabled(PIO pio, uint sm, bool enabled) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
   g_blocks[pio->index].sm[sm].enabled = enabled;
+  if (g_pioMode) g_chip.block[pio->index].SetEnabled((uint8_t)sm, enabled);
 }
 
-void pio_gpio_init(PIO, uint) {}
-void pio_sm_set_consecutive_pindirs(PIO, uint, uint, uint, bool) {}
-void pio_sm_set_pindirs_with_mask(PIO, uint, uint32_t, uint32_t) {}
+void pio_gpio_init(PIO pio, uint pin) {
+  std::lock_guard<std::recursive_mutex> irq(g_irq);
+  const uint32_t bit = 1u << pin;
+  g_chip.block[pio->index].pinsOwned |= bit;
+  g_chip.block[pio->index ^ 1].pinsOwned &= ~bit;
+}
+
+void pio_sm_set_consecutive_pindirs(PIO, uint, uint pinBase, uint pinCount,
+                                    bool isOut) {
+  std::lock_guard<std::recursive_mutex> irq(g_irq);
+  uint32_t driven = g_chip.driven;
+  for (uint i = 0; i < pinCount; i++) {
+    const uint32_t bit = 1u << ((pinBase + i) & 31);
+    driven = isOut ? (driven | bit) : (driven & ~bit);
+  }
+  g_chip.SetPadOutputs(g_chip.values, driven);
+}
+
+void pio_sm_set_pindirs_with_mask(PIO, uint, uint32_t pinDirs,
+                                  uint32_t pinMask) {
+  std::lock_guard<std::recursive_mutex> irq(g_irq);
+  g_chip.SetPadOutputs(g_chip.values,
+                       (g_chip.driven & ~pinMask) | (pinDirs & pinMask));
+}
 
 void pio_sm_set_pins_with_mask(PIO pio, uint sm, uint32_t pinValues,
                                uint32_t pinMask) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
+  if (g_pioMode) {
+    g_chip.SetPadOutputs((g_chip.values & ~pinMask) | (pinValues & pinMask),
+                         g_chip.driven);
+    return;
+  }
   if (g_blocks[pio->index].sm[sm].role == Role::kLampMatrix &&
       g_hooks.lampWord) {
     g_hooks.lampWord(pinValues & pinMask);
@@ -738,49 +887,77 @@ void pio_sm_clear_fifos(PIO pio, uint sm) {
   StateMachine& s = g_blocks[pio->index].sm[sm];
   s.rx.clear();
   s.tx.clear();
+  g_chip.block[pio->index].ClearFifos((uint8_t)sm);
 }
 
 void pio_sm_restart(PIO, uint) {}
-void pio_sm_exec(PIO, uint, uint) {}
+
+void pio_sm_exec(PIO pio, uint sm, uint instr) {
+  std::lock_guard<std::recursive_mutex> irq(g_irq);
+  if (!g_pioMode) return;
+  pio::StateMachine& s = g_chip.block[pio->index].sm[sm];
+  s.execPending = true;
+  s.execInstr = (uint16_t)instr;
+}
+
+namespace {
+
+// The FIFOs the firmware sees: the interpreter's in PIO mode.
+std::deque<uint32_t>& RxOf(PIO pio, uint sm) {
+  return g_pioMode ? g_chip.block[pio->index].sm[sm].rx
+                   : g_blocks[pio->index].sm[sm].rx;
+}
+std::deque<uint32_t>& TxOf(PIO pio, uint sm) {
+  return g_pioMode ? g_chip.block[pio->index].sm[sm].tx
+                   : g_blocks[pio->index].sm[sm].tx;
+}
+size_t RxCapacityOf(PIO pio, uint sm) {
+  return g_pioMode ? g_chip.block[pio->index].sm[sm].rxCapacity()
+                   : RxCapacity(g_blocks[pio->index].sm[sm]);
+}
+size_t TxCapacityOf(PIO pio, uint sm) {
+  return g_pioMode ? g_chip.block[pio->index].sm[sm].txCapacity()
+                   : TxCapacity(g_blocks[pio->index].sm[sm]);
+}
+
+}  // namespace
 
 bool pio_sm_is_rx_fifo_empty(PIO pio, uint sm) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
-  return g_blocks[pio->index].sm[sm].rx.empty();
+  return RxOf(pio, sm).empty();
 }
 
 bool pio_sm_is_rx_fifo_full(PIO pio, uint sm) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
-  const StateMachine& s = g_blocks[pio->index].sm[sm];
-  return s.rx.size() >= RxCapacity(s);
+  return RxOf(pio, sm).size() >= RxCapacityOf(pio, sm);
 }
 
 bool pio_sm_is_tx_fifo_full(PIO pio, uint sm) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
-  const StateMachine& s = g_blocks[pio->index].sm[sm];
-  return s.tx.size() >= TxCapacity(s);
+  return TxOf(pio, sm).size() >= TxCapacityOf(pio, sm);
 }
 
 bool pio_sm_is_tx_fifo_empty(PIO pio, uint sm) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
-  return g_blocks[pio->index].sm[sm].tx.empty();
+  return TxOf(pio, sm).empty();
 }
 
 uint pio_sm_get_rx_fifo_level(PIO pio, uint sm) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
-  return (uint)g_blocks[pio->index].sm[sm].rx.size();
+  return (uint)RxOf(pio, sm).size();
 }
 
 uint pio_sm_get_tx_fifo_level(PIO pio, uint sm) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
-  return (uint)g_blocks[pio->index].sm[sm].tx.size();
+  return (uint)TxOf(pio, sm).size();
 }
 
 uint32_t pio_sm_get(PIO pio, uint sm) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
-  StateMachine& s = g_blocks[pio->index].sm[sm];
-  if (s.rx.empty()) return 0;
-  const uint32_t word = s.rx.front();
-  s.rx.pop_front();
+  std::deque<uint32_t>& rx = RxOf(pio, sm);
+  if (rx.empty()) return 0;
+  const uint32_t word = rx.front();
+  rx.pop_front();
   return word;
 }
 
@@ -788,11 +965,17 @@ uint32_t pio_sm_get_blocking(PIO pio, uint sm) {
   for (;;) {
     {
       std::lock_guard<std::recursive_mutex> irq(g_irq);
-      StateMachine& s = g_blocks[pio->index].sm[sm];
-      if (!s.rx.empty()) {
-        const uint32_t word = s.rx.front();
-        s.rx.pop_front();
+      std::deque<uint32_t>& rx = RxOf(pio, sm);
+      if (!rx.empty()) {
+        const uint32_t word = rx.front();
+        rx.pop_front();
         return word;
+      }
+      // Called from an interrupt handler, the interpreter is waiting on the
+      // same lock: advance it here.
+      if (g_pioMode) {
+        g_chip.Run(kSysMhz);
+        continue;
       }
     }
     std::this_thread::sleep_for(std::chrono::microseconds(50));
@@ -801,6 +984,11 @@ uint32_t pio_sm_get_blocking(PIO pio, uint sm) {
 
 void pio_sm_put(PIO pio, uint sm, uint32_t data) {
   std::lock_guard<std::recursive_mutex> irq(g_irq);
+  if (g_pioMode) {
+    std::deque<uint32_t>& tx = TxOf(pio, sm);
+    if (tx.size() < TxCapacityOf(pio, sm)) tx.push_back(data);
+    return;
+  }
   StateMachine& s = g_blocks[pio->index].sm[sm];
   switch (s.role) {
     case Role::kSwitches4:
@@ -821,13 +1009,13 @@ void pio_sm_put_blocking(PIO pio, uint sm, uint32_t data) {
   for (;;) {
     {
       std::lock_guard<std::recursive_mutex> irq(g_irq);
-      StateMachine& s = g_blocks[pio->index].sm[sm];
-      if (s.role != Role::kLampMatrix || s.tx.size() < TxCapacity(s)) {
+      const bool counted =
+          g_pioMode || g_blocks[pio->index].sm[sm].role == Role::kLampMatrix;
+      if (!counted || TxOf(pio, sm).size() < TxCapacityOf(pio, sm)) {
         pio_sm_put(pio, sm, data);
         return;
       }
     }
-    sim::PioTick();
     std::this_thread::sleep_for(std::chrono::microseconds(100));
   }
 }

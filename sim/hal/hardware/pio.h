@@ -12,6 +12,7 @@
 
 #include <stdint.h>
 
+#include "PioEngine.h"
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 
@@ -40,24 +41,17 @@ extern pio_hw_t g_simPio[NUM_PIOS];
 #define pio0 (&g_simPio[0])
 #define pio1 (&g_simPio[1])
 
-struct pio_sm_config {
-  uint32_t wrapTarget = 0;
-  uint32_t wrap = 0;
-  uint8_t inBase = 0;
-  uint8_t outBase = 0;
-  uint8_t outCount = 0;
-  uint8_t setBase = 0;
-  uint8_t setCount = 0;
-  uint8_t sidesetBase = 0;
-  bool joinRx = false;
-  bool joinTx = false;
-};
+// The whole configuration, with the pico-sdk's defaults: the PIO mode's
+// interpreter (sim/pio/PioEngine.h) runs from it, the FIFO mode reads the
+// pins it names.
+typedef pio::SmConfig pio_sm_config;
 
 enum pio_fifo_join {
   PIO_FIFO_JOIN_NONE = 0,
   PIO_FIFO_JOIN_TX = 1,
   PIO_FIFO_JOIN_RX = 2
 };
+enum pio_mov_status_type { STATUS_TX_LESSTHAN = 0, STATUS_RX_LESSTHAN = 1 };
 
 typedef enum pio_interrupt_source {
   pis_interrupt0 = 8,
@@ -76,8 +70,8 @@ typedef enum pio_interrupt_source {
 
 inline pio_sm_config pio_get_default_sm_config() { return pio_sm_config(); }
 inline void sm_config_set_wrap(pio_sm_config* c, uint wrapTarget, uint wrap) {
-  c->wrapTarget = wrapTarget;
-  c->wrap = wrap;
+  c->wrapTarget = (uint8_t)wrapTarget;
+  c->wrap = (uint8_t)wrap;
 }
 inline void sm_config_set_in_pins(pio_sm_config* c, uint base) {
   c->inBase = (uint8_t)base;
@@ -93,13 +87,39 @@ inline void sm_config_set_set_pins(pio_sm_config* c, uint base, uint count) {
 inline void sm_config_set_sideset_pins(pio_sm_config* c, uint base) {
   c->sidesetBase = (uint8_t)base;
 }
-inline void sm_config_set_sideset(pio_sm_config*, uint, bool, bool) {}
-inline void sm_config_set_in_shift(pio_sm_config*, bool, bool, uint) {}
-inline void sm_config_set_out_shift(pio_sm_config*, bool, bool, uint) {}
-inline void sm_config_set_clkdiv(pio_sm_config*, float) {}
-inline void sm_config_set_clkdiv_int_frac(pio_sm_config*, uint16_t, uint8_t) {}
-inline void sm_config_set_jmp_pin(pio_sm_config*, uint) {}
-inline void sm_config_set_mov_status(pio_sm_config*, int, uint) {}
+inline void sm_config_set_sideset(pio_sm_config* c, uint bitCount,
+                                  bool optional, bool pindirs) {
+  c->sidesetBits = (uint8_t)bitCount;
+  c->sidesetOptional = optional;
+  c->sidesetPindirs = pindirs;
+}
+inline void sm_config_set_in_shift(pio_sm_config* c, bool shiftRight,
+                                   bool autopush, uint threshold) {
+  c->inShiftRight = shiftRight;
+  c->autopush = autopush;
+  c->pushThreshold = (uint8_t)(threshold ? threshold : 32);
+}
+inline void sm_config_set_out_shift(pio_sm_config* c, bool shiftRight,
+                                    bool autopull, uint threshold) {
+  c->outShiftRight = shiftRight;
+  c->autopull = autopull;
+  c->pullThreshold = (uint8_t)(threshold ? threshold : 32);
+}
+inline void sm_config_set_clkdiv(pio_sm_config* c, float div) {
+  c->clkdiv = div < 1 ? 1 : div;
+}
+inline void sm_config_set_clkdiv_int_frac(pio_sm_config* c, uint16_t i,
+                                          uint8_t f) {
+  c->clkdiv = (i ? i : 65536) + f / 256.0;
+}
+inline void sm_config_set_jmp_pin(pio_sm_config* c, uint pin) {
+  c->jmpPin = (uint8_t)pin;
+}
+inline void sm_config_set_mov_status(pio_sm_config* c,
+                                     enum pio_mov_status_type type, uint n) {
+  c->movStatusRx = type == STATUS_RX_LESSTHAN;
+  c->movStatusN = (uint8_t)n;
+}
 inline void sm_config_set_fifo_join(pio_sm_config* c, enum pio_fifo_join join) {
   c->joinRx = join == PIO_FIFO_JOIN_RX;
   c->joinTx = join == PIO_FIFO_JOIN_TX;

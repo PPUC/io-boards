@@ -93,23 +93,50 @@ The HAL (`sim/hal/SimHal.cpp`):
 `test/stubs/` stays separate: the unit tests stub `EventDispatcher` itself,
 which the simulator runs for real.
 
-**PIO.** The programs are not executed. The HAL recognises what a state
-machine is for from the program loaded into it (the generated `*.pio.h` of
-`src/`, compared instruction by instruction) and does that job:
+**PIO: two modes.** Per run or per board (`--pio all` or `--pio 1,3`):
 
-- a dedicated switch reader pushes the levels of its input pins when they
-  differ from the baseline the firmware last put, raises IRQ 1 and waits for
-  the next baseline, as `SwitchesPIO/*.pio` do
-- the 4-column matrix's row reader pushes the raw word `SwitchMatrix.cpp`
-  decodes, on every change
-- the strobed matrix pushes one sample per strobe per millisecond, strobe
-  pattern and returns as `StrobedSwitchMatrixLogic::decode()` reads them
-- the lamp matrix program takes a column word every 266 us (252 on, 14 off)
-  and puts it on its pins
+- **FIFO mode** (default), fast, for config-tool-qt and whole games. The
+  programs are not executed. The HAL recognises what a state machine is for
+  from the program loaded into it (the generated `*.pio.h` of `src/`, compared
+  instruction by instruction) and does that job:
+  - a dedicated switch reader pushes the levels of its input pins when they
+    differ from the baseline the firmware last put, raises IRQ 1 and waits for
+    the next baseline, as `SwitchesPIO/*.pio` do
+  - the 4-column matrix's row reader pushes the raw word `SwitchMatrix.cpp`
+    decodes, on every change
+  - the strobed matrix pushes one sample per strobe per millisecond, strobe
+    pattern and returns as `StrobedSwitchMatrixLogic::decode()` reads them
+  - the lamp matrix program takes a column word every 266 us (252 on, 14 off)
+    and puts it on its pins
+- **PIO mode**, slower, for testing the reader and matrix programs. The state
+  machines run the real programs on a cycle-stepped PIO interpreter
+  (`sim/pio/PioEngine.*`): two blocks of four state machines, 32 instruction
+  slots each with jumps relocated as `pio_add_program()` does, FIFOs with
+  joining, the eight IRQ flags, side-set, delays, autopush and autopull, clock
+  dividers, and the pads. All nine instructions are decoded; an encoding the
+  RP2040 reserves throws, and the board ends with a message saying so instead
+  of passing it by. The state machines run in order of their next cycle on a
+  virtual clock, delays skipped in one step; their interrupts reach the
+  firmware's handlers between slices of one virtual microsecond, and a handler
+  clears its flag through the `irq` register as on the chip.
 
-The firmware's interrupt handlers, FIFO handling, debounce and decoding all
-run as on the chip. The PIO programs themselves are covered by
-`tools/simulate-switch-readers.py`.
+In both modes the firmware's interrupt handlers, FIFO handling, debounce and
+decoding run as on the chip, and both use one pin model
+(`sim/pio/BoardPins.h`):
+
+- dedicated inputs at their idle level until a switch closes
+- the matrices: a selected column (driven low on an active-low 4-column
+  matrix, a strobe driven high on the strobed one) reaches every row through
+  a closed switch at their crossing. Without diodes (`--no-diodes all`, or
+  `{"cmd":"diodes","board":1,"on":false}`) it reaches every row connected
+  through closed switches at all, which is a ghost: three corners of a
+  rectangle closed read the fourth as closed too
+- the lamp matrix: a lamp is lit while its column and its row are both on,
+  from the column words in FIFO mode and from the pads in PIO mode, reported
+  the same way
+
+The same inputs give the same switch events in either mode; a test holds them
+to that.
 
 ### 2. One process per board, one simulator per game
 
@@ -182,10 +209,16 @@ collision. `--no-pacing` delivers at once, for quick experiments.
 
 ### 4. Clock
 
-Real time throughout. A stepped clock for exact pulse lengths was planned,
-but a real host on the bus needs real time, and the unit tests in `test/`
-already check pulse lengths exactly. The simulator's tests check them within a
-tolerance.
+The firmware runs in real time: a real host on the bus needs it, and the unit
+tests in `test/` already check pulse lengths exactly. The simulator's tests
+check them within a tolerance.
+
+The PIO interpreter has a virtual clock of its own. In the simulator it gets
+about a millisecond of it per real millisecond, but at most 40000 state
+machine cycles; a program that would need more (an undivided reader at
+200 MHz) runs slower than real time, which none of them notices, since they
+poll. The PIO tests (`sim/tests/pio_tests.cpp`) drive the interpreter
+directly, cycle by cycle, without any real time.
 
 ### 5. State API
 
@@ -202,6 +235,7 @@ To the simulator:
 | `{"cmd":"switch","number":23,"closed":true}` | close or open a switch by its logical number |
 | `{"cmd":"switch","number":23,"pulseMs":80}` | close it for that long |
 | `{"cmd":"pin","board":0,"pin":5,"high":false}` | drive an input that nothing configured |
+| `{"cmd":"diodes","board":1,"on":false}` | the board's switch matrix without diodes |
 | `{"cmd":"reset","board":2}` | the board's RUN pin |
 | `{"cmd":"power","board":2,"on":false}` | switch a board off or on |
 | `{"cmd":"quit"}` | end the simulator and its boards |
@@ -209,13 +243,15 @@ To the simulator:
 A switch is routed to the board that was told about it. A switch no board
 serves is reported (`switchNotWired`), not dropped.
 
-From the simulator, every event with `t` (seconds since start) and, where it
-belongs to one, `board`:
+From the simulator, every event with `seq` (its place in the order the
+simulator saw them, to link a switch to the outputs that followed), `t`
+(seconds since start, microseconds resolution) and, where it belongs to one,
+`board`:
 
 | Event | |
 |---|---|
 | `boardState` | `type`, `state` (`running`, `off`, `crashed`), `lastStart` (`power-on`, `run-pin`, `watchdog`) |
-| `board` | a board process started: address, type, firmware version |
+| `board` | a board process started: address, type, firmware version, `pio` (`fifo` or `interpreter`), `diodes` |
 | `wiring` | what the board was configured with: its switch numbers, its outputs (`pin`, `number`, `role`, `power`, `minPulseTime`, `maxPulseTime`, `holdPower`, `fastSwitch`), its lamps |
 | `config` | every config tuple it accepted for itself (`topic`, `index`, `key`, `value`) |
 | `pin` | an output changed: `pin`, `value` of `range`, and `role` and `number` when configured; `onMs`, the measured pulse length, when it goes off |
@@ -235,7 +271,10 @@ Findings the simulator can see by itself:
   winding or a held flipper is fine, which the reader has to decide from the
   configuration
 - `switchNotWired`: a switch was pressed that no board serves
-- `uartOverflow`: bytes lost in a board's receive FIFO
+- `boardError`: a running board raised `EVENT_ERROR`, a resource it could not
+  claim, such as PIO program space for a reader (with the last config tuple,
+  for orientation only)
+- `uartOverflow`: bytes lost in a board's full receive FIFO
 - `boardCrashed`: a board process ended without a reboot
 
 A shared-library API was considered and rejected: the boards are separate
@@ -251,7 +290,8 @@ the only ones:
   `src/` plus `sim/hal/` and `sim/board/`. `lib_ignore` drops the RP2040-only
   `Adafruit NeoPixel`.
 - `[env:sim]` builds `ppuc-io-sim` from `sim/host/`.
-- `[env:sim_tests]` builds the tests from `sim/tests/`.
+- `[env:sim_tests]` builds the simulator's tests (`sim/tests/sim_tests.cpp`),
+  `[env:pio_tests]` the PIO tests (`sim/tests/pio_tests.cpp`).
 - `sim/pioasm.py` generates missing `*.pio.h` headers with the RP2040
   toolchain's pioasm when it is installed; otherwise one firmware build has to
   run first.
@@ -269,8 +309,27 @@ finds `ppuc-scoreboard-preview`.
   boards. No libppuc, no ROM. It checks the config acks and a refused pin, a
   switch reaching the host, debounce swallowing a glitch, `maxPulseTime`
   ending a held coil, `minPulseTime` outlasting a short request, a sling's
-  kick and cool-down, the watchdog, a reset frame rebooting a board, and two
-  boards sharing the switch chain at 250 output frames a second.
+  kick and cool-down, the watchdog, a reset frame rebooting a board, two
+  boards sharing the switch chain at 250 output frames a second; and the
+  strobed matrix in both modes - every position arriving as itself exactly
+  once, active-low, a ghost without diodes, FIFO and PIO mode hearing the
+  same events for the same presses. CI runs the whole suite a second time
+  with every board in PIO mode (`PPUC_SIM_ARGS="--pio all"`).
+- **io-boards PIO tests** (`sim/tests/pio_tests.cpp`, in CI after the
+  `IO_16_8_1` build): every program on the interpreter, configured as the
+  firmware configures it, on a virtual clock. The dedicated readers report
+  each change once and nothing while the inputs are still; `IO_16_8_1`'s
+  reader pulses GPIO 15-18 low 2, high 6, low 2 cycles before every read,
+  reads 3 cycles after releasing them, and resets at least every 5 us;
+  `Opto_16`'s never drives a pin. The strobed matrix strobes GPIO 19-24 and
+  26-27 in that order, one at a time, every sample tagged, and every position
+  decoded by `StrobedSwitchMatrixLogic` as itself in both polarities; three
+  corners without diodes read the fourth. The lamp matrix lights only the
+  crossings of lit lamps, 252 us of every 266 us slot, with everything off
+  between columns and when unfed. These replaced
+  `tools/simulate-switch-readers.py`: its checks are there, cycle for cycle,
+  and its pin model held the pins above a reader's inputs low, which hid the
+  second defect below.
 - **libppuc** (`tests/test_simulator.cpp`, run when `PPUC_IO_SIM` names a
   folder with the simulator): `PPUC::Connect()` with a two-board YAML, the
   coil bound, a sling fired from a switch on the other board, a switch
@@ -285,8 +344,25 @@ CI from fetching anything for the same reason.
 
 ## Known firmware defects
 
-Found with the simulator; the tests note them and pass until they are fixed.
-None is open at the moment.
+Found with the simulator; the tests note them (`KNOWN DEFECT`) and pass
+until they are fixed. Open, all in `IO_16_8_1`'s switch matrix, which has not
+run on hardware:
+
+- **The 4-column matrix cannot be loaded** (2026-12-19, both modes). Its two
+  programs must share one PIO block, which has 32 instruction slots:
+  `active_low_4_columns` (11) with `active_low_4_rows` or `_8_rows` (25) need
+  36, the active-high pair 33. `SwitchMatrix::startReader()` fails to claim
+  them and raises `EVENT_ERROR` (`boardError`); the matrix never reports.
+- **Behind that, the columns program drives no column** (PIO mode, found by
+  running the program as configured). `startReader()` sets only `in_pins` for
+  the columns state machine, so `out pins, 4` writes OUT_BASE 0 with the
+  default count of 32, and with the shift left it configures, the bits it
+  takes are the top of the OSR: GPIO 15-18 never carry a one-low strobe.
+- **The 4-input reader beside an 8-row matrix reports without end** (PIO
+  mode). `active_low_4_switches_pio` reads eight pins (`in pins, 8`), while
+  `Switches` gives back a baseline masked to four. With the four pins above
+  its inputs high - the matrix rows, pulled up - no read ever matches: an
+  interrupt per sample, the failure 0.3.4 fixed for the 16-input reader.
 
 Fixed:
 
@@ -311,8 +387,11 @@ The simulator models what the board's code does. It does **not** model:
   not the ADM3483's turnaround, the USB adapter's latency, or the delay of a
   Raspberry Pi UART (see ppuc `docs/RS485_HOST_ADAPTERS.md`,
   `docs/BUS_MEASUREMENT.md`)
-- the PIO programs and their pin timing, the WS2812 wire timing, and the
-  RP2040's PWM slices
+- in PIO mode, electrical effects at the pins: line settling, the time a
+  return takes after a strobe, the latching of `IO_16_8_1`'s inputs 13-16.
+  A line is driven or pulled, a switch closed or open. In FIFO mode the PIO
+  programs do not run at all
+- the WS2812 wire timing and the RP2040's PWM slices
 - the two cores' real speed: they are two threads on a fast machine, so a
   board that is too slow on the chip is not too slow here
 - a ball. Coils move nothing and no switch closes by itself. ppuc's

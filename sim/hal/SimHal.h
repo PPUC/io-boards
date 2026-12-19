@@ -55,6 +55,13 @@ bool InputLevel(uint8_t pin);
 // the board was configured with. Used by the 4-column and the strobed matrix.
 void SetMatrixGeometry(uint8_t rows, bool activeLow);
 void SetMatrixClosed(uint8_t position, bool closed);
+// Diodes at the matrix switches; without them, ghosts.
+void SetDiodes(bool fitted);
+
+// PIO mode: the state machines run the real programs on the interpreter in
+// sim/pio/ (docs/SIMULATOR.md). Set before setup().
+void SetPioMode(bool on);
+bool PioMode();
 
 // Runs the PIO state machines' share of the world once: switch readers
 // report a changed input, the strobed matrix scans, the lamp matrix program

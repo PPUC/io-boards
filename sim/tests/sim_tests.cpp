@@ -40,6 +40,20 @@ int g_failures = 0;
 int g_checks = 0;
 std::string g_simDir;
 std::string g_currentTest;
+// Arguments every simulator in this run gets, e.g. --pio all.
+std::vector<std::string> g_extraArgs;
+
+std::vector<std::string> Split(const std::string& text) {
+  std::vector<std::string> out;
+  size_t start = 0;
+  while (start < text.size()) {
+    size_t end = text.find(' ', start);
+    if (end == std::string::npos) end = text.size();
+    if (end > start) out.push_back(text.substr(start, end - start));
+    start = end + 1;
+  }
+  return out;
+}
 
 #define CHECK(cond)                                                    \
   do {                                                                 \
@@ -107,7 +121,8 @@ class Simulator {
       close(out[1]);
       std::vector<std::string> args = {binary, "--boards", boards, "--socket",
                                        m_socket};
-      if (!extra.empty()) args.push_back(extra);
+      for (const std::string& a : Split(extra)) args.push_back(a);
+      for (const std::string& a : g_extraArgs) args.push_back(a);
       std::vector<char*> argv;
       for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
       argv.push_back(nullptr);
@@ -689,8 +704,18 @@ void TestTwoBoardsShareTheChainAndThroughput() {
   // sling on board 0 fires from board 1's switch 21 when told so: here it is
   // switch 12, so 21 only has to arrive.
   const size_t mark = sim.Mark();
+  // Pressed once board 1 has said it has switch 21.
+  REQUIRE(!sim.WaitFor(
+                  [](const std::string& l) {
+                    return Value(l, "ev") == "wiring" &&
+                           Value(l, "board") == "1" &&
+                           l.find("\"switches\":[21]") != std::string::npos;
+                  },
+                  2000)
+               .empty());
   sim.Switch(21, true);
   bool seen = false;
+  std::string trace;  // replies: S(tate)/n(o change) > next board / status
   const auto end = Clock::now() + std::chrono::milliseconds(1500);
   auto next = Clock::now();
   uint8_t frame[512];
@@ -702,7 +727,15 @@ void TestTwoBoardsShareTheChainAndThroughput() {
     sim.Write(frame, n);
     for (int replies = 0; replies < 2; replies++) {
       std::vector<uint8_t> reply;
-      if (!sim.ReadFrame(reply, 30, host.cfg)) break;
+      if (!sim.ReadFrame(reply, 30, host.cfg)) {
+        trace += "timeout ";
+        break;
+      }
+      char t[48];
+      snprintf(t, sizeof(t), "%s>%02x/%02x ",
+               (reply[1] & 0x0F) == v2::kFrameSwitchState ? "S" : "n", reply[2],
+               reply[v2::kHeaderBytes + 2]);
+      if (trace.size() < 1500) trace += t;
       if ((reply[1] & 0x0F) == v2::kFrameSwitchState &&
           v2::GetBitmapBit(&reply[v2::kHeaderBytes + v2::kSwitchStatusBytes],
                            2))
@@ -711,6 +744,16 @@ void TestTwoBoardsShareTheChainAndThroughput() {
     }
     next += std::chrono::milliseconds(4);
     std::this_thread::sleep_until(next);
+  }
+  if (!seen) {
+    fprintf(stderr, "  replies: %s\n", trace.c_str());
+    sim.WaitFor(
+        [](const std::string& l) {
+          if (Value(l, "ev") == "finding" || Value(l, "board") == "1")
+            if (Value(l, "ev") != "leds") fprintf(stderr, "  %s\n", l.c_str());
+          return false;
+        },
+        50, 0);
   }
   CHECK(seen);
   const std::string bus = sim.WaitFor(
@@ -736,6 +779,189 @@ void TestTwoBoardsShareTheChainAndThroughput() {
   CHECK(atof(Value(bus, "outputFramesPerSec").c_str()) > 180);
   CHECK(atof(Value(bus, "wireLoad").c_str()) < 0.9);
   CHECK(Value(bus, "collisions") == "0");
+}
+
+// --- switch matrices, in both modes
+// ---------------------------------------------------
+
+struct SwitchEvent {
+  int number;
+  bool closed;
+  bool operator==(const SwitchEvent& o) const {
+    return number == o.number && closed == o.closed;
+  }
+};
+
+std::string Describe(const std::vector<SwitchEvent>& events) {
+  std::string s;
+  for (const auto& e : events)
+    s += std::to_string(e.number) + (e.closed ? "+ " : "- ");
+  return s.empty() ? "(none)" : s;
+}
+
+// A matrix on board 0, configured as libppuc would: rows, polarity, a switch
+// numbered 100 + position at every position. Then each step closes or opens
+// switches by number, and what the host hears is collected in order.
+struct MatrixRun {
+  std::string boardType;
+  uint8_t rows = 4;
+  uint8_t columns = 8;
+  bool activeLow = false;
+  std::string simArgs;
+};
+
+std::vector<SwitchEvent> RunMatrix(
+    const MatrixRun& run, const std::vector<std::pair<int, bool>>& steps,
+    bool* ok) {
+  std::vector<SwitchEvent> heard;
+  *ok = false;
+  Simulator sim("0:" + run.boardType, run.simArgs);
+  if (!sim.ok()) return heard;
+  Host host(sim, 0);
+  std::vector<Config> config;
+  if (run.activeLow)
+    config.push_back(
+        {0, CONFIG_TOPIC_SWITCH_MATRIX, 0, CONFIG_TOPIC_ACTIVE_LOW, 1});
+  config.push_back(
+      {0, CONFIG_TOPIC_SWITCH_MATRIX, 0, CONFIG_TOPIC_NUM_ROWS, run.rows});
+  for (uint8_t pos = 0; pos < run.rows * run.columns; pos++) {
+    config.push_back(
+        {0, CONFIG_TOPIC_SWITCH_MATRIX, 0, CONFIG_TOPIC_PORT, pos});
+    config.push_back({0, CONFIG_TOPIC_SWITCH_MATRIX, 0, CONFIG_TOPIC_NUMBER,
+                      (uint32_t)(100 + pos)});
+    host.switches.push_back((uint16_t)(100 + pos));
+  }
+  config.push_back(
+      {0, CONFIG_TOPIC_SWITCH_CHAIN, 0, CONFIG_TOPIC_NEXT_BOARD, v2::kNoBoard});
+  host.coils = {1};
+  host.lamps = {1};
+  host.Restart();
+  if (!host.Configure(config) || host.rejected != 0) return heard;
+  host.Start();
+  std::vector<uint8_t> last;
+  auto collect = [&](const std::vector<uint8_t>& bitmap) {
+    if (last.empty()) last.assign(bitmap.size(), 0);
+    for (size_t i = 0; i < host.switches.size(); i++) {
+      const bool now = v2::GetBitmapBit(bitmap.data(), (uint16_t)i);
+      if (now != v2::GetBitmapBit(last.data(), (uint16_t)i))
+        heard.push_back({host.switches[i], now});
+    }
+    last = bitmap;
+  };
+  host.Run(300, collect);
+  for (const auto& step : steps) {
+    sim.Switch(step.first, step.second);
+    host.Run(120, collect);
+  }
+  host.Run(200, collect);
+  // What the board itself reported, for a failed check to show.
+  if (getenv("PPUC_SIM_VERBOSE")) {
+    sim.WaitFor(
+        [](const std::string& l) {
+          if (Value(l, "ev") == "finding")
+            fprintf(stderr, "  finding: %s\n", l.c_str());
+          return false;
+        },
+        50);
+  }
+  *ok = true;
+  return heard;
+}
+
+// Every position in turn: pressed and released, each heard once, as itself.
+void CheckEveryPosition(const MatrixRun& run, const char* what) {
+  std::vector<std::pair<int, bool>> steps;
+  std::vector<SwitchEvent> expected;
+  for (int pos = 0; pos < run.rows * run.columns; pos++) {
+    steps.push_back({100 + pos, true});
+    steps.push_back({100 + pos, false});
+    expected.push_back({100 + pos, true});
+    expected.push_back({100 + pos, false});
+  }
+  bool ok = false;
+  const auto heard = RunMatrix(run, steps, &ok);
+  REQUIRE(ok);
+  if (!(heard == expected)) {
+    fprintf(stderr, "  %s\n    expected %s\n    heard    %s\n", what,
+            Describe(expected).c_str(), Describe(heard).c_str());
+  }
+  CHECK(heard == expected);
+}
+
+void TestStrobedMatrixEveryPosition() {
+  CheckEveryPosition({"IO_16x8_matrix", 4, 8, false, ""}, "FIFO mode");
+  CheckEveryPosition({"IO_16x8_matrix", 4, 8, false, "--pio all"}, "PIO mode");
+}
+
+void TestStrobedMatrixActiveLow() {
+  CheckEveryPosition({"IO_16x8_matrix", 3, 8, true, "--pio all"},
+                     "PIO mode, active-low");
+}
+
+// Three corners of a rectangle closed: without diodes the fourth reads
+// closed too.
+void TestStrobedMatrixGhosting() {
+  // rows 4: position = column * 4 + row.
+  const std::vector<std::pair<int, bool>> steps = {{100 + 0 * 4 + 0, true},
+                                                   {100 + 0 * 4 + 1, true},
+                                                   {100 + 1 * 4 + 0, true}};
+  for (const char* mode : {"", "--pio all"}) {
+    bool ok = false;
+    const auto withDiodes =
+        RunMatrix({"IO_16x8_matrix", 4, 8, false, mode}, steps, &ok);
+    REQUIRE(ok);
+    const std::vector<SwitchEvent> clean = {
+        {100, true}, {101, true}, {104, true}};
+    CHECK(withDiodes == clean);
+    const auto ghosted = RunMatrix(
+        {"IO_16x8_matrix", 4, 8, false, std::string(mode) + " --no-diodes all"},
+        steps, &ok);
+    REQUIRE(ok);
+    const std::vector<SwitchEvent> ghost = {
+        {100, true}, {101, true}, {104, true}, {105, true}};
+    if (!(ghosted == ghost))
+      fprintf(stderr, "  no diodes (%s): heard %s\n", mode[0] ? "PIO" : "FIFO",
+              Describe(ghosted).c_str());
+    CHECK(ghosted == ghost);
+  }
+}
+
+// The same inputs give the same switch events in both modes: presses that
+// overlap, a quick one, a release order unlike the press order.
+void TestFifoAndPioModesAgree() {
+  const std::vector<std::pair<int, bool>> steps = {
+      {103, true},  {117, true},  {103, false}, {130, true}, {131, true},
+      {117, false}, {131, false}, {130, false}, {110, true}, {110, false}};
+  bool ok = false;
+  const auto fifo = RunMatrix({"IO_16x8_matrix", 4, 8, false, ""}, steps, &ok);
+  REQUIRE(ok);
+  const auto pio =
+      RunMatrix({"IO_16x8_matrix", 4, 8, false, "--pio all"}, steps, &ok);
+  REQUIRE(ok);
+  if (!(fifo == pio))
+    fprintf(stderr, "  FIFO %s\n  PIO  %s\n", Describe(fifo).c_str(),
+            Describe(pio).c_str());
+  CHECK(fifo == pio);
+  CHECK(fifo.size() == steps.size());
+}
+
+// IO_16_8_1's four-column matrix on its inputs. Its two programs do not fit
+// one PIO block (see "Known firmware defects" in docs/SIMULATOR.md), so the
+// board cannot start the reader, in either mode.
+void TestFourColumnMatrix() {
+  for (const char* mode : {"", "--pio all"}) {
+    bool ok = false;
+    const std::vector<std::pair<int, bool>> steps = {{100, true}, {100, false}};
+    const auto heard = RunMatrix({"IO_16_8_1", 4, 4, true, mode}, steps, &ok);
+    REQUIRE(ok);
+    const std::vector<SwitchEvent> expected = {{100, true}, {100, false}};
+    if (!(heard == expected)) {
+      printf(
+          "  KNOWN DEFECT (%s mode): IO_16_8_1's matrix reader does not start; "
+          "heard %s\n",
+          mode[0] ? "PIO" : "FIFO", Describe(heard).c_str());
+    }
+  }
 }
 
 struct Test {
@@ -765,8 +991,15 @@ int main(int argc, char** argv) {
       {"a reset frame reboots the board", TestResetFrameRebootsTheBoard},
       {"two boards share the chain; throughput",
        TestTwoBoardsShareTheChainAndThroughput},
+      {"strobed matrix: every position, both modes",
+       TestStrobedMatrixEveryPosition},
+      {"strobed matrix: active-low", TestStrobedMatrixActiveLow},
+      {"strobed matrix: ghosting without diodes", TestStrobedMatrixGhosting},
+      {"FIFO and PIO mode agree", TestFifoAndPioModesAgree},
+      {"four-column matrix", TestFourColumnMatrix},
   };
-  const char* only = argc > 2 ? argv[2] : nullptr;
+  const char* only = argc > 2 && argv[2][0] ? argv[2] : nullptr;
+  if (const char* extra = getenv("PPUC_SIM_ARGS")) g_extraArgs = Split(extra);
   for (const auto& t : tests) {
     if (only && !strstr(t.name, only)) continue;
     g_currentTest = t.name;

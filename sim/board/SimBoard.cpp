@@ -127,6 +127,7 @@ struct BoardModel : public EventListener {
   uint32_t matrixPort = 0;
   uint32_t lampPort = 0;
   ConfigEvent last = ConfigEvent((uint8_t)0);
+  bool running = false;  // EVENT_RUN seen: configuration is over
 
   void clear() {
     switchPorts.clear();
@@ -147,13 +148,20 @@ struct BoardModel : public EventListener {
       case EVENT_RESTART:
       case EVENT_RESET:
         clear();
+        running = false;
+        break;
+      case EVENT_RUN:
+        running = event->value != 0;
         break;
       case EVENT_ERROR:
-        SendLine(
-            Format("{\"ev\":\"finding\",\"kind\":\"configRefused\",\"topic\":%"
-                   "u,\"index\":%u,"
-                   "\"key\":%u,\"value\":%u}",
-                   last.topic, last.index, last.key, last.value));
+        // While configuring, the tuple just received is what the board
+        // refused. Once running it is a resource the board could not claim,
+        // such as PIO program space for a reader it was asked to start.
+        SendLine(Format(
+            "{\"ev\":\"finding\",\"kind\":\"%s\",\"topic\":%u,\"index\":%u,"
+            "\"key\":%u,\"value\":%u}",
+            running ? "boardError" : "configRefused", last.topic, last.index,
+            last.key, last.value));
         break;
     }
   }
@@ -524,16 +532,23 @@ std::string JsonValue(const std::string& line, const char* key) {
 // Closes or opens a switch by number. Returns false when this board was not
 // told about it.
 bool SetSwitch(uint16_t number, bool closed) {
-  std::lock_guard<std::mutex> lock(g_model.mutex);
-  const auto port = g_model.switchPorts.find(number);
-  if (port != g_model.switchPorts.end()) {
-    sim::SetInputLevel(port->second,
+  // Looked up under the model's lock, set outside it: setting an input runs
+  // the PIO at once, and its outputs reach the model again (the lamp matrix).
+  int port = -1, position = -1;
+  {
+    std::lock_guard<std::mutex> lock(g_model.mutex);
+    const auto p = g_model.switchPorts.find(number);
+    if (p != g_model.switchPorts.end()) port = p->second;
+    const auto m = g_model.matrixPositions.find(number);
+    if (m != g_model.matrixPositions.end()) position = m->second;
+  }
+  if (port >= 0) {
+    sim::SetInputLevel((uint8_t)port,
                        kProfile.inputsActiveHigh ? closed : !closed);
     return true;
   }
-  const auto position = g_model.matrixPositions.find(number);
-  if (position != g_model.matrixPositions.end()) {
-    sim::SetMatrixClosed(position->second, closed);
+  if (position >= 0) {
+    sim::SetMatrixClosed((uint8_t)position, closed);
     return true;
   }
   return false;
@@ -580,6 +595,8 @@ void HandleCommand(const std::string& line) {
   } else if (cmd == "pin") {
     sim::SetInputLevel((uint8_t)atoi(JsonValue(line, "pin").c_str()),
                        JsonValue(line, "high") == "true");
+  } else if (cmd == "diodes") {
+    sim::SetDiodes(JsonValue(line, "on") != "false");
   } else if (cmd == "snapshot") {
     Snapshot();
   }
@@ -637,18 +654,17 @@ void Tick() {
     passes++;
     if (passes % 5 == 0) CheckLamps(false);
     if (passes % 20 == 0) FlushStrips(false);
-    if (passes % 100 == 0) {
-      CheckOutputsStayingOn();
-      bool dirty;
-      {
-        std::lock_guard<std::mutex> lock(g_model.mutex);
-        dirty = g_model.wiringDirty;
+    // What the board was told, soon after: the simulator routes switches by
+    // it, and a switch pressed right after configuring must find its board.
+    if (passes % 10 == 0) {
+      std::lock_guard<std::mutex> lock(g_model.mutex);
+      if (g_model.wiringDirty) {
         g_model.wiringDirty = false;
-      }
-      if (dirty) {
-        std::lock_guard<std::mutex> lock(g_model.mutex);
         SendLine(g_model.wiringJson());
       }
+    }
+    if (passes % 100 == 0) {
+      CheckOutputsStayingOn();
       const uint32_t dropped = sim::BusRxDropped();
       if (dropped != lastDropped) {
         SendLine(Format(
@@ -664,6 +680,8 @@ void Tick() {
 
 int main(int argc, char** argv) {
   bool watchdogCaused = false;
+  bool pioMode = false;
+  bool diodes = true;
   uint32_t scratch3 = 0;
   uint32_t chipReset = VREG_AND_CHIP_RESET_CHIP_RESET_HAD_POR_BITS;
   for (int i = 1; i < argc; i++) {
@@ -678,6 +696,10 @@ int main(int argc, char** argv) {
     else if (arg == "--watchdog-reboot")
       watchdogCaused = true, scratch3 = (uint32_t)strtoul(value, nullptr, 0),
       chipReset = 0, i++;
+    else if (arg == "--pio")
+      pioMode = true;
+    else if (arg == "--no-diodes")
+      diodes = false;
     else if (arg == "--run-reset")
       chipReset = VREG_AND_CHIP_RESET_CHIP_RESET_HAD_RUN_BITS;
   }
@@ -700,21 +722,27 @@ int main(int argc, char** argv) {
   sim::Install(hooks);
   sim::SetBoardAddress(g_address);
   sim::SetResetState(watchdogCaused, scratch3, chipReset);
+  sim::SetPioMode(pioMode);
+  sim::SetDiodes(diodes);
   sim::SetCore(0);
   // Every switch starts open: pulled up where a closed switch pulls the input
   // low, low on a board whose inputs read high while closed (Opto_16).
-  for (uint8_t pin = 0; pin < 32; pin++) sim::SetInputLevel(pin, !kProfile.inputsActiveHigh);
+  for (uint8_t pin = 0; pin < 32; pin++)
+    sim::SetInputLevel(pin, !kProfile.inputsActiveHigh);
 
   ioBoardController.eventDispatcher()->addListener(&g_model,
                                                    EVENT_CONFIGURATION);
   ioBoardController.eventDispatcher()->addListener(&g_model, EVENT_ERROR);
   ioBoardController.eventDispatcher()->addListener(&g_model, EVENT_RESTART);
   ioBoardController.eventDispatcher()->addListener(&g_model, EVENT_RESET);
+  ioBoardController.eventDispatcher()->addListener(&g_model, EVENT_RUN);
 
   SendLine(Format(
-      "{\"ev\":\"board\",\"address\":%u,\"type\":\"%s\",\"fw\":\"%d.%d.%d\"}",
+      "{\"ev\":\"board\",\"address\":%u,\"type\":\"%s\",\"fw\":\"%d.%d.%d\","
+      "\"pio\":\"%s\",\"diodes\":%s}",
       g_address, ppuc::v2::BoardTypeName(PPUC_BOARD_TYPE),
-      FIRMWARE_VERSION_MAJOR, FIRMWARE_VERSION_MINOR, FIRMWARE_VERSION_PATCH));
+      FIRMWARE_VERSION_MAJOR, FIRMWARE_VERSION_MINOR, FIRMWARE_VERSION_PATCH,
+      pioMode ? "interpreter" : "fifo", diodes ? "true" : "false"));
 
   std::thread(ReadBus).detach();
   std::thread(ReadCommands).detach();

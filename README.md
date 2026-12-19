@@ -331,16 +331,26 @@ so it runs on a laptop and in CI without an RP2040:
 pio test -e native
 ```
 
-The PIO switch readers are checked separately, on the instruction words pioasm
-generated, so it needs a firmware build first:
+The PIO programs - switch readers, switch matrices, lamp matrix - are run on
+the instruction words pioasm generated, on the board simulator's PIO
+interpreter with a virtual clock, so it needs a firmware build first:
 
 ```
 pio run -e IO_16_8_1
-python3 tools/simulate-switch-readers.py
+pio run -e pio_tests && .pio/build/pio_tests/program
 ```
 
-It models the pins and the CPU, not the board, so it cannot replace a test on
-real hardware.
+The board simulator runs the whole firmware on the host (`docs/SIMULATOR.md`);
+its tests drive simulated boards over a simulated bus:
+
+```
+sim/build.sh
+pio run -e sim_tests && .pio/build/sim_tests/program sim/bin
+PPUC_SIM_ARGS="--pio all" .pio/build/sim_tests/program sim/bin   # PIO mode
+```
+
+They model the pins and the CPU, not the board's electrics, so they cannot
+replace a test on real hardware.
 
 ## Troubleshooting
 

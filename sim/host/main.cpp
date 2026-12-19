@@ -214,6 +214,8 @@ struct Board {
   uint32_t rebootScratch = 0;
   bool runReset = false;
   bool powerOff = false;
+  bool pioMode = false;  // run the real PIO programs (docs/SIMULATOR.md)
+  bool diodes = true;
 };
 
 struct Client {
@@ -241,8 +243,13 @@ void Broadcast(const std::string& line) {
 }
 
 // Puts the time and the board in front of a board's event.
+// Every event gets a sequence number, in the order the simulator saw them, so
+// a reader can put a switch and the outputs it caused in order.
+uint64_t g_seq = 0;
+
 std::string Stamp(const std::string& line, int address) {
-  std::string prefix = Format("{\"t\":%.3f", NowUs() / 1e6);
+  std::string prefix = Format("{\"seq\":%llu,\"t\":%.6f",
+                              (unsigned long long)++g_seq, NowUs() / 1e6);
   if (address >= 0) prefix += Format(",\"board\":%d", address);
   if (line.size() > 1 && line[0] == '{') return prefix + "," + line.substr(1);
   return prefix + "}";
@@ -272,6 +279,8 @@ bool StartBoard(Board& board) {
                                    std::to_string(bus[1]),
                                    "--ctl-fd",
                                    std::to_string(ctl[1])};
+  if (board.pioMode) args.push_back("--pio");
+  if (!board.diodes) args.push_back("--no-diodes");
   if (board.rebooting) {
     args.push_back("--watchdog-reboot");
     args.push_back(std::to_string(board.rebootScratch));
@@ -521,6 +530,13 @@ void HandleClientCommand(Client& client, const std::string& line) {
   } else if (cmd == "pin") {
     Board* b = BoardAt(atoi(JsonValue(line, "board").c_str()));
     if (b) SendToBoard(*b, line);
+  } else if (cmd == "diodes") {
+    // {"cmd":"diodes","board":1,"on":false}: the matrix without its diodes.
+    Board* b = BoardAt(atoi(JsonValue(line, "board").c_str()));
+    if (b) {
+      b->diodes = JsonValue(line, "on") != "false";
+      SendToBoard(*b, line);
+    }
   } else if (cmd == "reset") {
     Board* b = BoardAt(atoi(JsonValue(line, "board").c_str()));
     if (b && b->state != "absent") {
@@ -602,19 +618,23 @@ void Cleanup(int) {
 }
 
 void Usage() {
-  fprintf(stderr,
-          "usage: ppuc-io-sim --config <io-boards.yaml> [options]\n"
-          "       ppuc-io-sim --boards 0:IO_16_8_1,1:Opto_16 [options]\n"
-          "  --socket <path>    bus socket (default /tmp/ppuc-io-sim.sock); "
-          "the state API\n"
-          "                     listens on <path>.state. libppuc: serialPort "
-          "sim:<path>\n"
-          "  --absent <a,b>     boards of the configuration not to start\n"
-          "  --board-dir <dir>  where ppuc-io-sim-board-<type> are (default: "
-          "beside this)\n"
-          "  --no-pacing        bytes cross the bus at once instead of at "
-          "250000 baud\n"
-          "  --verbose          board events on stderr\n");
+  fprintf(
+      stderr,
+      "usage: ppuc-io-sim --config <io-boards.yaml> [options]\n"
+      "       ppuc-io-sim --boards 0:IO_16_8_1,1:Opto_16 [options]\n"
+      "  --socket <path>    bus socket (default /tmp/ppuc-io-sim.sock); "
+      "the state API\n"
+      "                     listens on <path>.state. libppuc: serialPort "
+      "sim:<path>\n"
+      "  --absent <a,b>     boards of the configuration not to start\n"
+      "  --board-dir <dir>  where ppuc-io-sim-board-<type> are (default: "
+      "beside this)\n"
+      "  --no-pacing        bytes cross the bus at once instead of at "
+      "250000 baud\n"
+      "  --pio all|<a,b>    run the boards' PIO programs on the interpreter\n"
+      "                     (slower; default: their FIFO words are modelled)\n"
+      "  --no-diodes all|<a,b>  switch matrices without diodes: ghosts\n"
+      "  --verbose          board events on stderr\n");
 }
 
 }  // namespace
@@ -624,6 +644,8 @@ int main(int argc, char** argv) {
   std::string boardsArg;
   std::string socketPath = "/tmp/ppuc-io-sim.sock";
   std::set<int> absent;
+  std::string pioBoards;
+  std::string noDiodeBoards;
   g_boardDir = Dirname(argv[0]);
   for (int i = 1; i < argc; i++) {
     const std::string arg = argv[i];
@@ -638,6 +660,10 @@ int main(int argc, char** argv) {
       absent = NumberList(argv[++i]);
     else if (arg == "--board-dir" && hasValue)
       g_boardDir = argv[++i];
+    else if (arg == "--pio" && hasValue)
+      pioBoards = argv[++i];
+    else if (arg == "--no-diodes" && hasValue)
+      noDiodeBoards = argv[++i];
     else if (arg == "--no-pacing")
       g_pacing = false;
     else if (arg == "--verbose")
@@ -691,7 +717,11 @@ int main(int argc, char** argv) {
   const int busListen = Listen(g_busPath);
   const int stateListen = Listen(g_statePath);
 
+  const std::set<int> pioSet = NumberList(pioBoards);
+  const std::set<int> noDiodeSet = NumberList(noDiodeBoards);
   for (auto& b : g_boards) {
+    b.pioMode = pioBoards == "all" || pioSet.count(b.spec.address);
+    b.diodes = !(noDiodeBoards == "all" || noDiodeSet.count(b.spec.address));
     if (absent.count(b.spec.address)) continue;
     if (!StartBoard(b)) return 1;
   }
