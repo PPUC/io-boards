@@ -701,6 +701,9 @@ int main(int argc, char** argv) {
   sim::SetBoardAddress(g_address);
   sim::SetResetState(watchdogCaused, scratch3, chipReset);
   sim::SetCore(0);
+  // Every switch starts open: pulled up where a closed switch pulls the input
+  // low, low on a board whose inputs read high while closed (Opto_16).
+  for (uint8_t pin = 0; pin < 32; pin++) sim::SetInputLevel(pin, !kProfile.inputsActiveHigh);
 
   ioBoardController.eventDispatcher()->addListener(&g_model,
                                                    EVENT_CONFIGURATION);

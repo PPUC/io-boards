@@ -133,6 +133,9 @@ struct BoardSpec {
   int address = 0;
   std::string type = "IO_16_8_1";
   std::string description;
+  // `virtual: true`: a board the host plays itself (the tilt inhibit of a
+  // ROM-less game); there is no hardware to simulate.
+  bool hostOwned = false;
 };
 
 std::string Trim(const std::string& s) {
@@ -183,8 +186,13 @@ std::vector<BoardSpec> ReadBoards(const std::string& path) {
       boards.back().type = value;
     else if (key == "description")
       boards.back().description = value;
+    else if (key == "virtual")
+      boards.back().hostOwned = value == "true";
   }
-  return boards;
+  std::vector<BoardSpec> real;
+  for (const auto& b : boards)
+    if (!b.hostOwned) real.push_back(b);
+  return real;
 }
 
 // --- Boards

@@ -45,16 +45,37 @@ def board_types_from_protocol() -> dict:
     return names
 
 
+def builds_for_host(sections: dict, name: str) -> bool:
+    """True when a section builds for the host: `platform = native`, directly
+    or through `extends`. Those are the unit tests and the board simulator
+    (docs/SIMULATOR.md), not firmware images."""
+    seen = set()
+    while name in sections and name not in seen:
+        seen.add(name)
+        body = sections[name]
+        platform = re.search(r"^platform\s*=\s*(\S+)", body, flags=re.M)
+        if platform:
+            return platform.group(1) == "native"
+        extends = re.search(r"^extends\s*=\s*(\S+)", body, flags=re.M)
+        if not extends:
+            return False
+        name = extends.group(1)
+    return False
+
+
 def envs_from_platformio() -> dict:
     """env name -> PPUC_BOARD_TYPE value, or None when the flag is absent."""
     text = (ROOT / "platformio.ini").read_text()
-    envs = {}
+    sections = {}
     for block in re.split(r"^\[", text, flags=re.M)[1:]:
         header, _, body = block.partition("]")
+        sections[header.strip()] = body
+    envs = {}
+    for header, body in sections.items():
         if not header.startswith("env:"):
             continue
         name = header[len("env:"):].strip()
-        if name == "native":  # host test environment, not a board
+        if builds_for_host(sections, header):
             continue
         match = re.search(r"-D\s*PPUC_BOARD_TYPE\s*=\s*(\d+)", body)
         envs[name] = int(match.group(1)) if match else None
