@@ -89,7 +89,6 @@ void ReleaseBusAfterTx(byte rs485Pin, size_t frameBytes) {
 }
 
 EventDispatcher::EventDispatcher() {
-  lastPoll = 0;
   for (uint16_t i = 0; i < ppuc::v2::kMaxCoilBits; ++i) {
     coilIndexToNumber[i] = i;
   }
@@ -344,6 +343,9 @@ size_t EventDispatcher::getV2PayloadBytes(ppuc::v2::FrameType frameType) {
 
 void EventDispatcher::clearSessionState() {
   // Restart and reset only. A resync keeps it: the switches have not moved.
+  // Out of a session a quiet bus is normal, so the watchdog stops waiting for
+  // polls until the next setup frame.
+  hostPollWatch.endSession();
   switchNumberStates.clear();
   runtimeConfig = ppuc::v2::RuntimeConfig();
   runtimeConfigValid = false;
@@ -535,6 +537,9 @@ bool EventDispatcher::processV2Frame(const byte* frame, size_t payloadBytes) {
     ppuc::v2::ReadSetupPayload(&frame[payloadOffset], newConfig);
     if (ppuc::v2::IsValidRuntimeConfig(newConfig)) {
       resetSessionState(incomingEpoch, newConfig);
+      // From here on the host owes this board output frames, and the
+      // watchdog cuts the outputs if they stop. A resync restarts the clock.
+      hostPollWatch.startSession(millis());
       if (!v2RuntimeInitialized) {
         // The v2 host no longer relies on legacy serial control events for
         // startup. Once setup arrives, all config frames have already been
@@ -628,6 +633,8 @@ bool EventDispatcher::processV2Frame(const byte* frame, size_t payloadBytes) {
     if (!runtimeConfigValid || incomingEpoch != currentEpoch) {
       return true;
     }
+    // Counted whether or not the token names this board: see HostPollWatch.
+    hostPollWatch.notePoll(millis());
     forwardSwitchTokenIfSelected(frame[2], /*afterHostFrame*/ true);
     // Until every position is named, a bit may mean a different coil than the
     // host meant. Nothing is driven: releaseCoilsForNewSession() switched the
@@ -651,6 +658,7 @@ bool EventDispatcher::processV2Frame(const byte* frame, size_t payloadBytes) {
     if (!runtimeConfigValid || incomingEpoch != currentEpoch) {
       return true;
     }
+    hostPollWatch.notePoll(millis());
     forceNextSwitchStateReply = true;
     forwardSwitchTokenIfSelected(frame[2], /*afterHostFrame*/ true);
     return true;
@@ -1210,7 +1218,6 @@ void EventDispatcher::sendSwitchStateFrame(byte nextBoard) {
   }
   consecutiveSwitchNoChangeReplies = 0;
   clearReportedStatusFlags();
-  lastPoll = millis();
 }
 
 void EventDispatcher::sendUpdateAckFrame(uint8_t command, uint8_t status,
@@ -1334,7 +1341,6 @@ void EventDispatcher::sendSwitchNoChangeFrame(byte nextBoard) {
   clearReportedStatusFlags();
   v2TxFrames++;
   v2SwitchNoChangeTx++;
-  lastPoll = millis();
 }
 
 // Reads an admin frame whose header is already in v2Buffer, sizing the body
@@ -1546,9 +1552,7 @@ void EventDispatcher::update() {
 }
 
 uint32_t EventDispatcher::getLastPoll() {
-  if (running) return lastPoll;
-
-  return millis();
+  return hostPollWatch.lastPoll(millis());
 }
 
 bool EventDispatcher::sawRs485Activity() const { return m_sawRs485Activity; }

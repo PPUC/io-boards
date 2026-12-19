@@ -6,6 +6,7 @@
 
 #include "EffectsController.h"
 #include "EventDispatcher/CrossLinkDebugger.h"
+#include "EventDispatcher/HostPollWatch.h"
 #include "IOBoardController.h"
 #include "hardware/watchdog.h"
 #include "PPUC.h"
@@ -88,8 +89,10 @@ static void forceOutputLow(uint8_t pin) {
 }
 
 // Turn off every output that can put current through a load in case the main
-// loop has not finished in 1 second (or 2 seconds in edge cases), and reboot
-// if it has stopped entirely.
+// loop has not finished in 1 second (or 2 seconds in edge cases), or the host
+// has sent this board's session no output frame for 3 seconds (kHostPollTimeoutMs;
+// outside a session lastPoll_ms is always "now", see HostPollWatch), and
+// reboot if the main loop has stopped entirely.
 //
 // Which outputs those are is the board's business, so the list comes from its
 // profile. This used to be a loop over GPIO 19 to 26, which is IO_16_8_1's
@@ -100,7 +103,7 @@ bool watchdog(struct repeating_timer *t) {
   uint32_t ms = millis();
   const uint32_t sinceLoop = ms - watchdog_ms;
   constexpr uint32_t kSafeOffPins = ppuc::board::self().safeOffPins;
-  if (sinceLoop > 1000 || (ms - lastPoll_ms) > 3000) {
+  if (sinceLoop > 1000 || ppuc::v2::IsHostPollStale(lastPoll_ms, ms)) {
     if (!g_outputsForcedOff) {
       CountDiagnostic(ppuc::v2::kDiagSafeOffs);
     }

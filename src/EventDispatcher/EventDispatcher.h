@@ -16,6 +16,7 @@
 #include "../PPUCProtocolV2.h"
 #include "Event.h"
 #include "EventListener.h"
+#include "HostPollWatch.h"
 #include "MappingProgress.h"
 #include "MultiCoreCrossLink.h"
 #include "SwitchBitmapLogic.h"
@@ -104,6 +105,8 @@ class EventDispatcher {
 
   void update();
 
+  // When the host last polled this session, for the watchdog in main.cpp.
+  // "Now" outside a session. See HostPollWatch.
   uint32_t getLastPoll();
   bool sawRs485Activity() const;
 
@@ -227,8 +230,8 @@ class EventDispatcher {
   uint32_t switchReplyDelayUs = 0;
   bool replyFollowsHost = false;
   uint8_t switchIdleRefreshReplies = kDefaultSwitchIdleRefreshReplies;
-  uint32_t lastPoll;
-  bool running = false;
+  // What getLastPoll() answers. See HostPollWatch.
+  ppuc::v2::HostPollWatch hostPollWatch;
 
   bool multiCore = false;
   HardwareSerial* hwSerial;

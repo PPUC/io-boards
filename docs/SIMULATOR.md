@@ -44,7 +44,8 @@ also gives config-tool-qt a live picture of the machine: attract mode without
 a table or hardware, clickable switches, coil pulses, and findings about the
 configuration before anything is wired.
 
-It found a defect on its first day: see Known firmware defects below.
+It found a defect on its first day, since fixed: see Known firmware defects
+below.
 
 ## Decisions
 
@@ -285,13 +286,20 @@ CI from fetching anything for the same reason.
 ## Known firmware defects
 
 Found with the simulator; the tests note them and pass until they are fixed.
+None is open at the moment.
 
-- **The watchdog's "3 s without a poll" never fires** (2026-12-19).
-  `EventDispatcher::running` is never set, so `getLastPoll()` always returns
-  `millis()`. Only a stalled main loop cuts the outputs; a host that stops
-  polling while it leaves a lamp, a flasher without `maxPulseTime` or a hold
-  winding on keeps them on. `TestWatchdogCutsOutputsWhenTheHostGoesQuiet`
-  prints `KNOWN DEFECT` instead of failing.
+Fixed:
+
+- **The watchdog's "3 s without a poll" never fired** (found and fixed
+  2026-12-19). `EventDispatcher::running` was never set, so `getLastPoll()`
+  always returned `millis()`. Only a stalled main loop cut the outputs; a host
+  that stopped polling while it left a lamp, a flasher without `maxPulseTime`
+  or a hold winding on kept them on. The measurement now lives in
+  `src/EventDispatcher/HostPollWatch.h`: it starts with an accepted setup
+  frame, every output or switch refresh frame of the session counts as a poll
+  whether or not it hands the board the token, and a restart or reset frame
+  ends it. `TestWatchdogCutsOutputsWhenTheHostGoesQuiet` requires the cut, and
+  `test/test_host_poll_watch` covers the rules.
 
 ## Boundaries
 

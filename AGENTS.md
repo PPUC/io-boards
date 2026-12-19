@@ -91,7 +91,17 @@ Main files:
   are shut off if polling stalls.
 - Two watchdogs, both off in a `PPUC_USB_DEBUG` bench build. The board's own runs on a 1 s
   timer interrupt: outputs forced low after 1 s without a main loop pass or
-  3 s without a poll, reboot after 5 s without a loop pass. Since 0.5.6 the
+  3 s without a poll, reboot after 5 s without a loop pass. "A poll" is
+  `HostPollWatch` (`src/EventDispatcher/HostPollWatch.h`): the clock starts
+  with an accepted setup frame, every output state or switch refresh frame of
+  the current session restarts it - whether or not the token names this board,
+  because boards without switches are never in the token chain - and a restart
+  or reset frame stops it. Outside a session a quiet bus never cuts anything,
+  and it never reboots a board: `WATCHDOG_REBOOT_MS` is keyed on the main loop
+  only. Before 2026-12-19 the poll clock was never started, so only a stalled
+  loop cut the outputs (found with the board simulator). After a cut, a PWM
+  output comes back on its next `analogWrite()`, i.e. when the host next
+  changes it; see `SafeOff.h`. Since 0.5.6 the
   chip's hardware watchdog (`HARDWARE_WATCHDOG_MS`, 2.5 s) backs it up: that
   interrupt feeds it until it decides to reboot, so it only fires when the
   interrupt itself has stopped - a hard fault, or interrupts left disabled -

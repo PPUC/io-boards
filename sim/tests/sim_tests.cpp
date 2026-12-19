@@ -626,21 +626,16 @@ void TestWatchdogCutsOutputsWhenTheHostGoesQuiet() {
                   500, mark)
                .empty());
   // No more frames: the board's watchdog forces it low after 3 s without a
-  // poll (main.cpp, watchdog()).
+  // poll (main.cpp, watchdog(); HostPollWatch). These frames never hand board 0
+  // the token, so this also holds a board without switches to the same rule.
+  // Until 2026-12-19 it never fired: the flag that starts the measurement was
+  // never set, and only a stalled main loop cut the outputs.
   const std::string off = sim.WaitFor(
       [](const std::string& l) {
         return IsPin(l, 0, 21) && Value(l, "value") == "0";
       },
       6000, mark);
-  if (off.empty()) {
-    // KNOWN DEFECT, found by this test (2026-12-19): EventDispatcher::running
-    // is never set, so getLastPoll() always returns millis() and the "3 s
-    // without a poll" branch of the watchdog never fires. Only a stalled main
-    // loop cuts the outputs. Reported, not fixed here; make this a REQUIRE
-    // once it is.
-    printf("  KNOWN DEFECT: outputs stay on when the host stops polling\n");
-    return;
-  }
+  REQUIRE(!off.empty());
   const int onMs = atoi(Value(off, "onMs").c_str());
   CHECK(onMs >= 2900);
   CHECK(onMs <= 4600);
