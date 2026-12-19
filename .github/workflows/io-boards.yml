@@ -147,6 +147,28 @@ jobs:
         if: matrix.controller == 'IO_16_8_1'
         run: python3 tools/simulate-switch-readers.py
 
+      - name: Build the board simulator and run its tests
+        # The firmware above, built for the host against sim/hal/, one
+        # process per board (docs/SIMULATOR.md). Needs the .pio.h headers of
+        # a firmware build, like the step before. The tests drive the
+        # simulated boards with a host written against PPUCProtocolV2.h: no
+        # libppuc, no ROM. libppuc's own tests run it again through libppuc.
+        if: matrix.controller == 'IO_16_8_1'
+        run: |
+          sim/build.sh
+          pio run -e sim_tests
+          .pio/build/sim_tests/program sim/bin
+
+      - name: Upload the board simulator
+        if: matrix.controller == 'IO_16_8_1'
+        uses: actions/upload-artifact@v7
+        with:
+          name: board-simulator-linux-x64
+          path: |
+            sim/bin
+            LICENSE
+            THIRD-PARTY-NOTICES.md
+
       - name: Create UF2 file (using elf2uf2)
         run: |
           ELF_FILE=$(find .pio/build/${{ matrix.controller }} -name "*.elf" | head -n 1)

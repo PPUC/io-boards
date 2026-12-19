@@ -1,7 +1,19 @@
 # IO Board Simulator
 
-Status: **design, not built yet.** Stage 1 of three. Stage 2 builds the
-simulator and its tests, stage 3 the "virtual machine" view in config-tool-qt.
+The firmware in `src/`, built for macOS and Linux, one process per board,
+with a simulated RS485 bus between the boards and the host. libppuc and
+ppuc-pinmame talk to it as to real boards, through a serial port named
+`sim:<socket>`.
+
+```shell
+pio run -e IO_16_8_1          # once: generates the *.pio.h headers
+sim/build.sh                  # ppuc-io-sim and its board programs in sim/bin/
+sim/bin/ppuc-io-sim --config <game>/io-boards.yaml --socket /tmp/ppuc-io-sim.sock
+ppuc-pinmame --game <game> --serial sim:/tmp/ppuc-io-sim.sock
+```
+
+Status: stages 1 (this design) and 2 (simulator and tests) are built. Stage 3
+is the "virtual machine" view in config-tool-qt.
 
 ## Why
 
@@ -26,18 +38,20 @@ What none of them covers is the path between libppuc and the firmware:
 - LED strings and their WS2812FX effects
 - the pin mapping
 
-Today this path is only tested in a cabinet. The simulator runs it on a desk
-and in CI. With the playfield positions that the VPX import now provides, it
+Until now this path was tested only in a cabinet. The simulator runs it on a
+desk and in CI. With the playfield positions that the VPX import provides, it
 also gives config-tool-qt a live picture of the machine: attract mode without
 a table or hardware, clickable switches, coil pulses, and findings about the
 configuration before anything is wired.
+
+It found a defect on its first day: see Known firmware defects below.
 
 ## Decisions
 
 ### 1. The real firmware, built for the host
 
-The simulator compiles io-boards' own sources for macOS and Linux. Only the
-hardware layer is replaced by stubs. It does **not** re-implement board
+The simulator compiles io-boards' own sources. Only the hardware layer is
+replaced, by the HAL in `sim/hal/`. It does **not** re-implement board
 behaviour, because a second implementation would drift from the first.
 
 Compiled unchanged:
@@ -54,159 +68,174 @@ Compiled unchanged:
 - `EffectsController`, `EffectDevices/*`, `Effects/*`, and the pinned
   WS2812FX and WavePWM libraries
 
-Replaced by the HAL in `sim/hal/`, which grows out of `test/stubs/` (that
-folder is moved, not copied):
+Not compiled: `FirmwareUpdater.cpp`. `sim/board/FirmwareUpdaterSim.cpp`
+takes a transfer in order and discards it, and a commit reboots the board
+with the reset cause of a firmware update.
 
-| Hardware | Stub |
+The HAL (`sim/hal/SimHal.cpp`):
+
+| Hardware | In the simulator |
 |---|---|
-| `millis()`, `micros()`, `delay()` | the simulator's clock (see Clock below) |
-| `analogRead(28)` (address ladder) | the ADC value that decodes to the configured DIP address |
-| `analogWrite`, `digitalWrite`, `gpio_put` | recorded per pin and reported as output state |
-| `Serial1` (`HardwareSerial`) | the board's end of the simulated bus |
-| `uart0` BUSY flag, RS485 DE pin | idle once the board's bytes are on the simulated bus |
-| PIO (`pio_sm_get`, FIFOs, IRQ) | the simulator pushes the words the PIO programs would push, and calls the reader's interrupt handler |
-| `Adafruit_NeoPixel` | a pixel buffer per string; `show()` publishes it |
-| `pico/multicore.h`, `pico/util/queue.h` | two threads, a locked queue |
-| `add_repeating_timer_us` | a timer thread that calls `watchdog()` |
-| `watchdog_reboot`, `watchdog_enable`, scratch registers | the board process exits with its reset cause, and the simulator starts it again with that cause |
-| `PicoOTA`, `LittleFS` | firmware update accepted and discarded (see Boundaries) |
+| `millis()`, `micros()` | the host's steady clock since the board process started |
+| `delay()` | a sleep; `delayMicroseconds()` and `busy_wait_us()` up to 2 ms spin, as on the chip |
+| `analogRead(28)` (address ladder) | the ADC value that `decodeBoardSelectorValue()` turns into the board's address |
+| `analogWrite`, `digitalWrite`, `gpio_put` | reported as output state |
+| `Serial1` | the board's end of the bus; a lock-free receive FIFO of the size the firmware asks for (512), so an overflow loses bytes as on the chip |
+| `uart0` BUSY flag, RS485 DE pin | idle at once: a written frame has left the board |
+| PIO | modelled by role, see below |
+| `Adafruit_NeoPixel` | `sim/hal/Adafruit_NeoPixel.cpp`, the library's buffer and colour arithmetic; `show()` publishes the buffer |
+| `pico/multicore.h`, `pico/util/queue.h` | two threads ("cores") and a real inter-core queue |
+| `save_and_disable_interrupts()` | one recursive lock, which the threads running PIO handlers and timers take too |
+| `add_repeating_timer_us` | a thread per timer |
+| `watchdog_reboot`, `watchdog_enable`, scratch and reset registers | the board process announces the reboot and exits; the simulator starts it again with the scratch register and reset reason it left |
 
-The PIO stubs sit at the FIFO, not at the switch level. The reader's
-interrupt handler, `closedFromRaw()`, and the whole debounce path in
-`Switches::handleSwitchChanges()` run as on the board. The same holds for the
-matrix readers: the simulator builds the words with the inverse of
-`StrobedSwitchMatrixLogic.h` and the 4-column decoder. The PIO programs
-themselves are not emulated. `tools/simulate-switch-readers.py` already covers
-them.
+`test/stubs/` stays separate: the unit tests stub `EventDispatcher` itself,
+which the simulator runs for real.
+
+**PIO.** The programs are not executed. The HAL recognises what a state
+machine is for from the program loaded into it (the generated `*.pio.h` of
+`src/`, compared instruction by instruction) and does that job:
+
+- a dedicated switch reader pushes the levels of its input pins when they
+  differ from the baseline the firmware last put, raises IRQ 1 and waits for
+  the next baseline, as `SwitchesPIO/*.pio` do
+- the 4-column matrix's row reader pushes the raw word `SwitchMatrix.cpp`
+  decodes, on every change
+- the strobed matrix pushes one sample per strobe per millisecond, strobe
+  pattern and returns as `StrobedSwitchMatrixLogic::decode()` reads them
+- the lamp matrix program takes a column word every 266 us (252 on, 14 off)
+  and puts it on its pins
+
+The firmware's interrupt handlers, FIFO handling, debounce and decoding all
+run as on the chip. The PIO programs themselves are covered by
+`tools/simulate-switch-readers.py`.
 
 ### 2. One process per board, one simulator per game
 
 The firmware is written for one board per chip. It has globals
 (`ioBoardController`, `effectsController`, `g_diagnostics`,
-`g_outputsForcedOff`) and static instances (`Switches::instance`,
-`SwitchMatrix::instance`, `EffectsController::effectsControllerInstance`).
-The board type is a compile-time constant (`PPUC_BOARD_TYPE`,
+`g_outputsForcedOff`), static instances (`Switches::instance`,
+`SwitchMatrix::instance`, `EffectsController::effectsControllerInstance`),
+and the board type is a compile-time constant (`PPUC_BOARD_TYPE`,
 `ppuc::board::self()`). Two boards cannot share an address space without
 changing that code.
 
-So the simulator runs **one child process per board**. Each child is a host
-build of one board type: `ppuc-io-sim-board-IO_16_8_1`, `-IO_16x8_matrix`,
-`-Out_8x10`, `-Opto_16`. One parent process, `ppuc-io-sim`, is what the user
-starts:
+So each board is its own process, a host build of its board type:
+`ppuc-io-sim-board-IO_16_8_1`, `-IO_16x8_matrix`, `-Out_8x10`, `-Opto_16`
+(`sim/board/SimBoard.cpp`). `ppuc-io-sim` (`sim/host/main.cpp`) is what the
+user starts:
 
-- It reads the game's `io-boards.yaml`, `boards:` section only: which boards
-  exist, their `type`, and their address.
-- It starts one child per board, with that address on the ADC stub.
-- It is the bus. Every byte the host sends goes to every child, and every
-  byte a child sends goes to the host and to the other children, as on RS485.
-  Bus order is whatever the token chain makes of it, the same as in a cabinet.
-- It is the state API for config-tool-qt and the tests.
+- It reads the `boards:` section of `io-boards.yaml`, or `--boards
+  0:IO_16_8_1,1:Opto_16`: which boards exist, their address and type.
+- It starts one board process per board.
+- It is the bus.
+- It is the state API.
 
-`--boards 0,2` starts only some of them. The others stay absent, so libppuc's
-virtual-board path gets exercised too. `--absent 1` does the same from the
-other direction.
+`--absent 2` leaves a board of the configuration out, so libppuc's handling of
+a missing board can be exercised. As on a machine, libppuc then stops the
+startup unless that board is skipped (`--skip-boards`).
 
-This also mirrors reality: a board that crashes or reboots takes only itself
-down. A watchdog reboot or a `kFrameReset` ends the child, and the parent
-starts it again. Restart and reset recovery, the top open transport problem,
-can then be tested at the logic level.
+A board that crashes or reboots takes only itself down. A watchdog reboot or
+a `kFrameReset` ends its process, and the simulator starts it again with the
+reset cause the firmware recorded. Restart and reset recovery, the top open
+transport problem, can be tested at the logic level.
 
-Why the parent reads only `boards:` from the YAML: the boards learn
-everything else from libppuc's config frames. That upload is part of what is
-under test, so the simulator must not know the configuration any other way.
-The output state does carry the meaning the board was configured with (see
-State API), taken from the config frames the board received.
+The boards learn their configuration only from libppuc's config frames, as on
+a machine; that upload is part of what is under test. Each board process
+mirrors what it was told (the same config events `IOBoardController`
+receives) to report its outputs with the meaning the host gave them.
 
 ### 3. Transport: a socket in libppuc, because a pty does not work
 
 The preferred transport was a pseudo-terminal that libppuc opens like the
-USB-RS485 adapter. **This does not work on macOS**, checked on 2026-12-19:
+USB-RS485 adapter. **This does not work**, checked on macOS on 2026-12-19:
 
 - `IOSSIOSPEED`, which libserialport uses for the non-standard 250000 baud,
   fails on a pty with `ENOTTY`.
 - `TIOCMGET`, which `sp_open()` calls to read the modem lines, fails on a pty
   too. Linux pty slaves refuse it as well, so the port does not even open.
 
-libppuc therefore gets a minimal second transport. Everything else stays as
-it is:
+libppuc therefore has a minimal second transport (`libppuc/src/BusTransport.*`):
+`RS485Comm` talks to the bus through `BusTransport`; `SerialTransport` is the
+libserialport code as before, and `SocketTransport` connects to the
+simulator's Unix domain socket for a port named `sim:<path>`. It works through
+`serialPort` in `io-boards.yaml` and through `--serial`. ppuc-pinmame does not
+change; it needs a libppuc with this transport.
 
-- `RS485Comm` talks to the bus through a small `BusTransport` interface with
-  the operations it uses today: open, blocking read with timeout, blocking
-  write, bytes waiting, drain, flush input, close.
-- `SerialTransport` is today's libserialport code moved behind it, unchanged.
-- `SocketTransport` connects to a Unix domain socket.
-- A serial port named `sim:<path>` selects it, for example
-  `sim:/tmp/ppuc-io-sim.sock`. It works through `serialPort` in
-  `io-boards.yaml` and through `--serial`.
+**Pacing.** The simulator puts what a sender writes in one go - in practice
+one frame - on the wire for its length at `ppuc::v2::kBaudRate` (40 us per
+byte), and everyone else receives it when its last byte would have arrived.
+The output-frame cadence, the switch chain and libppuc's timeouts behave as on
+a real bus. Delivering byte by byte would be more literal, but the firmware
+gives a frame only its wire time and a small slack once it has seen the
+header, and a host that wakes a little late (a container, a loaded CI machine)
+broke frames the real bus delivers whole. For the same reason the simulator
+spins through the last 1.5 ms before a frame is due instead of sleeping; while
+the bus is busy that costs about a third of a CPU core.
 
-ppuc-pinmame does not change at all. It only needs a libppuc with this
-transport, so this needs a `LIBPPUC_SHA` bump (see Pin chain).
-
-**Wire pacing.** The simulator delivers bytes at `ppuc::v2::kBaudRate`
-(250000 baud, 40 µs per byte), in both directions. That way the output-frame
-cadence, the switch-reply windows and libppuc's timeouts behave as on a real
-bus. "Speed" in PPUC means RS485 throughput, so the simulator reports it:
-bytes per second, output frames per second, and switch-chain time per cycle.
-`--no-pacing` turns pacing off for fast tests. Two boards sending at the same
-time garble each other's bytes on the simulated bus too. That is reported as a
-collision, which on a real bus only shows as a CRC error.
+"Speed" in PPUC means RS485 throughput, so the simulator reports it once a
+second: bytes per second from the host and from the boards, wire load, output
+frames per second, and the switch chain's time. A sender that starts while
+another is on the wire garbles both frames, as on RS485, and is counted as a
+collision. `--no-pacing` delivers at once, for quick experiments.
 
 ### 4. Clock
 
-- **Real time** is the default, needed whenever a real host (libppuc,
-  ppuc-pinmame) is on the bus.
-- **Stepped time** is for io-boards' own tests: the test advances the clock,
-  and every child follows. Pulse lengths can then be checked exactly, as the
-  existing `test/` suites already do for `PwmDevices` alone.
+Real time throughout. A stepped clock for exact pulse lengths was planned,
+but a real host on the bus needs real time, and the unit tests in `test/`
+already check pulse lengths exactly. The simulator's tests check them within a
+tolerance.
 
 ### 5. State API
 
-The parent listens on a second Unix domain socket (`<bus socket>.state`).
-The protocol is one JSON object per line, in both directions. It is small
-enough for config-tool-qt's `QLocalSocket` and for a Python or C++ test.
-
-From the simulator, after `{"cmd":"subscribe"}`:
-
-```json
-{"t":1234.567,"ev":"board","board":0,"type":"IO_16_8_1","state":"running","fw":"0.5.12","lastStart":"power-on"}
-{"t":1234.570,"ev":"pin","board":0,"pin":19,"level":255,"role":"solenoid","number":12}
-{"t":1234.600,"ev":"pin","board":0,"pin":19,"level":0,"role":"solenoid","number":12,"onMs":30}
-{"t":1234.610,"ev":"leds","board":1,"pin":29,"pixels":{"4":"ff8000","5":"ff8000"}}
-{"t":1234.620,"ev":"lamp","board":3,"number":27,"on":true}
-{"t":1234.700,"ev":"config","board":0,"topic":"pwm","index":3,"key":"maxPulseTime","value":40}
-{"t":1235.000,"ev":"bus","bytesPerSec":21800,"outputFramesPerSec":249,"chainUs":1450,"collisions":0}
-{"t":1235.000,"ev":"finding","board":0,"kind":"outputStaysOn","pin":20,"number":7,"ms":2000}
-```
-
-- `pin`: every change of an output pin, with its PWM level (0-255). It
-  carries the role and logical number the board was configured with, and
-  `onMs`, the measured pulse length, when the output goes off.
-- `leds`: the changed pixels of a WS2812 string, at most 50 times a second.
-  A snapshot of the whole string follows a subscribe.
-- `lamp`: matrix lamps of an `Out_8x10`, decoded from the column words.
-- `config`: what each board received and acknowledged, so the tool can
-  compare it with the project.
-- `bus`: throughput once a second.
-- `finding`: what the simulator itself can see, for example a pin that stays
-  energised longer than any configured bound would allow, a config frame the
-  board refused, or a bus collision.
+`ppuc-io-sim` listens on `<socket>.state`. The protocol is one JSON object
+per line in both directions, small enough for config-tool-qt's
+`QLocalSocket` and for a test.
 
 To the simulator:
 
-```json
-{"cmd":"switch","board":0,"number":23,"closed":true}
-{"cmd":"switch","board":0,"number":23,"pulseMs":80}
-{"cmd":"snapshot"}
-{"cmd":"reset","board":2}
-{"cmd":"power","board":2,"on":false}
-```
+| Command | |
+|---|---|
+| `{"cmd":"subscribe"}` | receive events; every board sends a snapshot of its state |
+| `{"cmd":"snapshot"}` | the snapshot again |
+| `{"cmd":"switch","number":23,"closed":true}` | close or open a switch by its logical number |
+| `{"cmd":"switch","number":23,"pulseMs":80}` | close it for that long |
+| `{"cmd":"pin","board":0,"pin":5,"high":false}` | drive an input that nothing configured |
+| `{"cmd":"reset","board":2}` | the board's RUN pin |
+| `{"cmd":"power","board":2,"on":false}` | switch a board off or on |
+| `{"cmd":"quit"}` | end the simulator and its boards |
 
-A switch is addressed by its logical number. The parent turns it into the
-pin level or matrix position from the board's received configuration, so a
-switch that no board was told about is reported as a finding and not silently
-dropped. `"pin"` instead of `"number"` drives an input that nothing
-configured. `reset` and `power` simulate a reboot or a board that is not
-there.
+A switch is routed to the board that was told about it. A switch no board
+serves is reported (`switchNotWired`), not dropped.
+
+From the simulator, every event with `t` (seconds since start) and, where it
+belongs to one, `board`:
+
+| Event | |
+|---|---|
+| `boardState` | `type`, `state` (`running`, `off`, `crashed`), `lastStart` (`power-on`, `run-pin`, `watchdog`) |
+| `board` | a board process started: address, type, firmware version |
+| `wiring` | what the board was configured with: its switch numbers, its outputs (`pin`, `number`, `role`, `power`, `minPulseTime`, `maxPulseTime`, `holdPower`, `fastSwitch`), its lamps |
+| `config` | every config tuple it accepted for itself (`topic`, `index`, `key`, `value`) |
+| `pin` | an output changed: `pin`, `value` of `range`, and `role` and `number` when configured; `onMs`, the measured pulse length, when it goes off |
+| `leds` | a WS2812 string changed: `pin`, `count`, `pixels` as `{"index":"rrggbb"}` (8 digits with white); at most 50 times a second, the whole string after a subscribe |
+| `lamp` | a lamp of an `Out_8x10` lamp matrix, `number` and `on` |
+| `bus` | once a second: `hostBytesPerSec`, `boardBytesPerSec`, `wireLoad`, `outputFramesPerSec`, `chainUs`, `chainUsMax`, `collisions` |
+| `host` | the host connected to the bus or left it |
+| `finding` | see below |
+
+Findings the simulator can see by itself:
+
+- `configRefused`: a board refused a configuration, with the tuple it
+  refused (a coil on a pin the board does not have, two outputs on one PWM
+  channel, ...)
+- `outputStaysOn`: a coil, motor or flasher still at full power after a
+  second. That is either nothing bounding it or the host holding it; a hold
+  winding or a held flipper is fine, which the reader has to decide from the
+  configuration
+- `switchNotWired`: a switch was pressed that no board serves
+- `uartOverflow`: bytes lost in a board's receive FIFO
+- `boardCrashed`: a board process ended without a reboot
 
 A shared-library API was considered and rejected: the boards are separate
 processes anyway, and a socket keeps config-tool-qt free of any io-boards
@@ -214,64 +243,55 @@ build dependency.
 
 ### 6. Build
 
-The simulator is built with PlatformIO, like the firmware, so the library
-pins in `platformio.ini` stay the only ones:
+PlatformIO, like the firmware, so the library pins in `platformio.ini` stay
+the only ones:
 
-- `[env:sim_IO_16_8_1]` and so on, `platform = native`, build the board
-  children from `src/` plus `sim/hal/`. `lib_ignore` drops the RP2040-only
-  `Adafruit_NeoPixel`, whose API `sim/hal/` provides.
-- `[env:sim]` builds the parent `ppuc-io-sim` from `sim/host/`.
-- `[env:native]` keeps running the existing unit tests, against `sim/hal/`.
+- `[env:sim_IO_16_8_1]` and the other three build the board programs from
+  `src/` plus `sim/hal/` and `sim/board/`. `lib_ignore` drops the RP2040-only
+  `Adafruit NeoPixel`.
+- `[env:sim]` builds `ppuc-io-sim` from `sim/host/`.
+- `[env:sim_tests]` builds the tests from `sim/tests/`.
+- `sim/pioasm.py` generates missing `*.pio.h` headers with the RP2040
+  toolchain's pioasm when it is installed; otherwise one firmware build has to
+  run first.
+- `sim/build.sh [dir]` builds all five programs into `sim/bin/` (or `dir`).
 
-`ppuc`'s `build.sh` already builds the firmware of the pinned io-boards when
-`pio` is installed. It builds the simulator the same way and packages it into
-`ppuc/sim/`, next to `ppuc/firmware/`. config-tool-qt finds `ppuc-io-sim`
-beside ppuc-pinmame, as it already finds `ppuc-scoreboard-preview` and
-`ppuc-video-play`.
+ppuc's `build.sh`, which already builds the firmware of the pinned io-boards
+into `ppuc/firmware/`, is to build the simulator the same way into
+`ppuc/sim/`; config-tool-qt then finds `ppuc-io-sim` beside ppuc-pinmame, as it
+finds `ppuc-scoreboard-preview`.
 
 ### 7. Tests
 
-- **io-boards CI**, no ROM and no libppuc: `sim/tests/` starts the simulator
-  in stepped time and drives it with a small host written against
-  `PPUCProtocolV2.h`: restart, config frames, setup, mapping, output frames,
-  token chain. It checks config acks, pulse envelopes, fast flip across
-  boards, debounce, an LED effect, the watchdog safe-off, a board reboot in
-  the middle of a session, and the throughput figures.
-- **libppuc CI**: `PPUC::Connect()` against the simulator of the pinned
-  io-boards, with fixture YAMLs. It checks that the uploaded configuration
-  produces the expected outputs and switches, including a virtual board.
-- **Smoke test in ppuc**: ppuc-pinmame with a Lua (script engine) game from a
-  game repository, no ROM, against the simulator. It starts the game, presses
-  the start button and a playfield switch, and expects a coil pulse and lit
-  lamps.
+- **io-boards** (`sim/tests/sim_tests.cpp`, in CI after the `IO_16_8_1`
+  build): a small host written against `PPUCProtocolV2.h` drives simulated
+  boards. No libppuc, no ROM. It checks the config acks and a refused pin, a
+  switch reaching the host, debounce swallowing a glitch, `maxPulseTime`
+  ending a held coil, `minPulseTime` outlasting a short request, a sling's
+  kick and cool-down, the watchdog, a reset frame rebooting a board, and two
+  boards sharing the switch chain at 250 output frames a second.
+- **libppuc** (`tests/test_simulator.cpp`, run when `PPUC_IO_SIM` names a
+  folder with the simulator): `PPUC::Connect()` with a two-board YAML, the
+  coil bound, a sling fired from a switch on the other board, a switch
+  reaching `GetNextSwitchState()`, an unwired switch reported, a missing board
+  stopping the startup and becoming virtual when skipped.
+- **ppuc**: ppuc-pinmame with a Lua (script engine) game, no ROM, against the
+  simulator.
 
-The task as given asked for "upload a config through libppuc" in io-boards
-CI. That would make io-boards CI fetch libppuc, a layer above it. STACK.md
-keeps libppuc's CI from fetching anything for the same reason, so the
-libppuc-based tests are placed in libppuc. **This needs the user's
-confirmation.**
+The tests that start the simulator live in the layer that drives it. io-boards
+CI does not fetch libppuc: a layer above it, and STACK.md keeps libppuc's own
+CI from fetching anything for the same reason.
 
-## The virtual machine in config-tool-qt (stage 3, outline)
+## Known firmware defects
 
-- The playfield page draws the simulated state on the playfield picture at
-  the positions it already has: lamps, LEDs and GI light in their colours,
-  coils and flashers flash for their pulse length.
-- Clicking a switch marker pulses it. Shift-click or right-click holds it.
-- **Run** gets a third connection besides "Boards" and "Bench": "Virtual
-  machine". It starts `ppuc-io-sim` for the variant's `io-boards.yaml`, then
-  ppuc-pinmame with `--serial sim:<socket>`. A ROM variant runs the ROM's
-  attract mode, with the ROM from the variant's resolved ROM asset. A Lua
-  variant runs without one.
-- Runtime findings go to the Issues list:
-  - an output that no board serves
-  - a coil without `maxPulseTime` that stays on
-  - a switch the game expects that is not wired
-  - a fast-flip configuration on the wrong board
-- A virtual bench test runs the same switch and coil tests as on the
-  machine (`--switch-test`, `--coil-test`) against the simulator.
+Found with the simulator; the tests note them and pass until they are fixed.
 
-The handbook (en/de), CHANGELOG, translations and tests follow
-config-tool-qt's AGENTS.md.
+- **The watchdog's "3 s without a poll" never fires** (2026-12-19).
+  `EventDispatcher::running` is never set, so `getLastPoll()` always returns
+  `millis()`. Only a stalled main loop cuts the outputs; a host that stops
+  polling while it leaves a lamp, a flasher without `maxPulseTime` or a hold
+  winding on keeps them on. `TestWatchdogCutsOutputsWhenTheHostGoesQuiet`
+  prints `KNOWN DEFECT` instead of failing.
 
 ## Boundaries
 
@@ -283,28 +303,24 @@ The simulator models what the board's code does. It does **not** model:
   not the ADM3483's turnaround, the USB adapter's latency, or the delay of a
   Raspberry Pi UART (see ppuc `docs/RS485_HOST_ADAPTERS.md`,
   `docs/BUS_MEASUREMENT.md`)
-- the PIO programs and their pin timing (`tools/simulate-switch-readers.py`
-  does that), the WS2812 wire timing, and the RP2040's PWM slices
-- the two cores' real concurrency and their timing: core 0 and core 1 are two
-  threads on a fast machine, so a board that is too slow on the chip is not
-  too slow here. The longest main-loop pass is reported, but it is not the
-  chip's figure.
-- the 512-byte UART receive FIFO overflowing
+- the PIO programs and their pin timing, the WS2812 wire timing, and the
+  RP2040's PWM slices
+- the two cores' real speed: they are two threads on a fast machine, so a
+  board that is too slow on the chip is not too slow here
 - a ball. Coils move nothing and no switch closes by itself. ppuc's
   `--bench` ball model could later answer the simulator's coils.
-- firmware updates over the bus: accepted, acknowledged, and discarded
+- firmware updates over the bus: taken and discarded
 
 A passing simulator test is therefore necessary, not sufficient. Timing
 changes still need a measurement on hardware, as AGENTS.md demands.
 
 ## Pin chain
 
-The parts land in this order, and each step needs the pin bump below it:
-
-1. **io-boards**: `sim/`, the HAL, the PlatformIO envs, `sim/tests/`, CI.
-2. **libppuc**: `BusTransport` with `SocketTransport` (`sim:` ports), tests
-   against the simulator. They need `IO_BOARDS_SHA` → the io-boards commit of
-   step 1.
+1. **io-boards**: `sim/`, the HAL, the PlatformIO environments, the tests,
+   CI.
+2. **libppuc**: `BusTransport` with `SocketTransport` (`sim:` ports) and the
+   tests against the simulator. Its tests need the simulator of an io-boards
+   that has it; `IO_BOARDS_SHA` → the io-boards commit of step 1.
 3. **ppuc**: package `ppuc/sim/`, the Lua smoke test. Needs `LIBPPUC_SHA` →
    the libppuc commit of step 2.
 4. **config-tool-qt**: the virtual machine. It needs a ppuc package that

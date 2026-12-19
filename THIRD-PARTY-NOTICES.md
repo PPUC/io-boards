@@ -19,6 +19,14 @@ with the permission of their authors; `README.md` (section *Licence*) lists them
 | Bounce2 | commit `6545c10` (2.72) | `MIT` |
 | WavePWM | commit `76b1f1f` (0.1.0) | `CC-BY-4.0` |
 
+The board simulator (`sim/`, docs/SIMULATOR.md) is built from the same
+sources and the same pinned WS2812FX and WavePWM, for macOS and Linux instead
+of the RP2040, so neither the Arduino-Pico core, the Pico SDK, TinyUSB, Bounce2
+nor the NeoPixel library itself is in it. Its stand-in for the NeoPixel
+library, `sim/hal/Adafruit_NeoPixel.cpp`, follows that library's pixel buffer
+handling, brightness arithmetic, `ColorHSV()` and `gamma32()`, and is therefore
+under its licence, `LGPL-3.0-or-later`.
+
 The texts of the GNU Lesser General Public License, versions 2.1 and 3, are at
 the end of this file. Version 3 of the LGPL supplements the GNU General Public
 License, version 3, which is in `LICENSE`.

@@ -3,3 +3,4 @@
 .pio
 .DS_Store
 *.pio.h
+sim/bin

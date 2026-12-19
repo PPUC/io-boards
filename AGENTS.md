@@ -77,6 +77,14 @@ Main files:
 - There are **no automated tests**. CI only proves that the firmware compiles.
   Adding a host-side protocol conformance test against `PPUCProtocolV2.h` is a
   stabilization goal.
+- The board simulator (`sim/`, `docs/SIMULATOR.md`) builds this firmware for
+  macOS and Linux against `sim/hal/`, one process per board, with a simulated
+  bus that libppuc reaches as serial port `sim:<socket>`. `sim/build.sh`
+  builds it into `sim/bin/` (needs the `*.pio.h` of one firmware build), and
+  `pio run -e sim_tests && .pio/build/sim_tests/program sim/bin` runs its
+  tests; CI runs them after the `IO_16_8_1` build. A change in `src/` reaches
+  it without any adaptation unless it uses a hardware API the HAL does not
+  have yet: add that to `sim/hal/` rather than an `#ifdef` to `src/`.
 - When validating protocol work, prefer firmware-level checks first: `pio run`,
   then the stats and diagnostics reports over the bus.
 - Careful with watchdog behavior: when USB debug is disabled, high-power outputs
