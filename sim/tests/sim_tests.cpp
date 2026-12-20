@@ -12,6 +12,7 @@
 
 #include <poll.h>
 #include <signal.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -161,6 +162,7 @@ class Simulator {
   }
 
   bool ok() const { return m_ok; }
+  std::string StatePath() const { return m_socket + ".state"; }
 
   void Send(const std::string& line) {
     const std::string out = line + "\n";
@@ -816,6 +818,70 @@ void TestResetFrameRebootsTheBoard() {
   CHECK(host.Configure(Board0Config()));
 }
 
+// A reader of the state API that asks for every frame and reads them slower
+// than they come (a busy GUI: 40 KB/s here, the frames are ~150 KB/s) must not
+// slow the bus: it misses frame events, and is told how many, while the host
+// keeps its 4 ms cadence. Before, the simulator waited for it while it wrote a
+// frame event, and the replies came late.
+void TestASlowReaderDoesNotSlowTheBus() {
+  Simulator sim("0:IO_16_8_1");
+  REQUIRE(sim.ok());
+  Host host(sim, 0);
+  StartBoard0(sim, host);
+  const int slow = ConnectUnix(sim.StatePath());
+  REQUIRE(slow >= 0);
+  const std::string ask = "{\"cmd\":\"subscribe\"}\n{\"cmd\":\"frames\",\"on\":true}\n";
+  REQUIRE(write(slow, ask.data(), ask.size()) == (ssize_t)ask.size());
+  const size_t mark = sim.Mark();
+  std::atomic<bool> reading{true};
+  std::thread reader([&] {
+    char buffer[4096];
+    while (reading) {
+      (void)!read(slow, buffer, sizeof(buffer));
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  });
+  // Far more frame events than the reader's 256 KiB allowance.
+  const int replies = host.Run(4000);
+  reading = false;
+  reader.join();
+  CHECK(replies > 900);
+  std::string last;
+  sim.WaitFor(
+      [&](const std::string& l) {
+        if (Value(l, "ev") == "bus") last = l;
+        return false;
+      },
+      50, mark);
+  printf("  %s\n", last.c_str());
+  REQUIRE(!last.empty());
+  CHECK(atof(Value(last, "outputFramesPerSec").c_str()) > 200);
+  CHECK(atof(Value(last, "chainUsMax").c_str()) < 3000);
+
+  // Now it reads: what it missed is counted before the next frame it gets.
+  std::string text;
+  const auto end = Clock::now() + std::chrono::milliseconds(3000);
+  fcntl(slow, F_SETFL, fcntl(slow, F_GETFL) | O_NONBLOCK);
+  while (Clock::now() < end && text.find("framesDropped") == std::string::npos) {
+    char buffer[65536];
+    while (true) {
+      const ssize_t n = read(slow, buffer, sizeof(buffer));
+      if (n <= 0) break;
+      text.append(buffer, (size_t)n);
+      if (text.size() > 8 * 1024 * 1024) text.erase(0, text.size() / 2);
+    }
+    host.Cycle();
+    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+  }
+  const size_t at = text.find("\"ev\":\"framesDropped\"");
+  REQUIRE(at != std::string::npos);
+  const size_t lineStart = text.rfind('\n', at) + 1;
+  const std::string line = text.substr(lineStart, text.find('\n', at) - lineStart);
+  printf("  %s\n", line.c_str());
+  CHECK(atoi(Value(line, "count").c_str()) > 0);
+  close(slow);
+}
+
 void TestTwoBoardsShareTheChainAndThroughput() {
   Simulator sim("0:IO_16_8_1,1:Opto_16");
   REQUIRE(sim.ok());
@@ -1142,6 +1208,7 @@ int main(int argc, char** argv) {
       {"a reset frame reboots the board", TestResetFrameRebootsTheBoard},
       {"two boards share the chain; throughput",
        TestTwoBoardsShareTheChainAndThroughput},
+      {"a slow reader does not slow the bus", TestASlowReaderDoesNotSlowTheBus},
       {"strobed matrix: every position, both modes",
        TestStrobedMatrixEveryPosition},
       {"strobed matrix: active-low", TestStrobedMatrixActiveLow},

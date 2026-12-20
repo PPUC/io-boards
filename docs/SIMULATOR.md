@@ -264,6 +264,7 @@ simulator saw them, to link a switch to the outputs that followed), `t`
 | `bus` | once a second: `hostBytesPerSec`, `boardBytesPerSec`, `wireLoad`, `outputFramesPerSec`, `chainUs`, `chainUsMax`, `collisions` |
 | `host` | the host connected to the bus or left it |
 | `frame` | only after `{"cmd":"frames","on":true}`: a frame crossed the wire, see below |
+| `framesDropped` | `count`: frame events this reader missed because it was behind, told before the next one it gets |
 | `finding` | see below |
 
 Frames on the wire, as a logic analyser's RS485 decoder shows them. The
@@ -290,6 +291,15 @@ host's last setup frame says, as on the boards. Each `frame` event has:
 
 About 1500 frames a second at the 4 ms cadence with a few boards: ask for them
 only when they are shown.
+
+**The bus never waits for a reader.** Events go out through a buffer per
+client, written when the client can take them. A client more than 256 KiB
+behind gets no frame events until it has caught up, then a `framesDropped`
+event with how many it missed. Before, a slow reader (a busy GUI) stalled the
+simulator while it wrote a frame event, and with it the bus: board replies came
+late, libppuc's switch chain timed out, and the bench measured output frames
+1.5 ms to seconds apart instead of its steady cadence. A client 16 MiB behind on
+ordinary events is disconnected.
 
 Findings the simulator can see by itself:
 

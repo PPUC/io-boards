@@ -228,7 +228,18 @@ struct Client {
   bool subscribed = false;
   // Asked for every frame on the wire ({"cmd":"frames","on":true}).
   bool frames = false;
+  // What it has not read yet. The bus never waits for a reader: a client
+  // that falls behind loses frame events (counted, see BroadcastFrame), not
+  // the bus its timing.
+  std::string out;
+  uint64_t framesDropped = 0;
+  bool gone = false;
 };
+
+// A client this far behind gets no more frame events until it catches up.
+constexpr size_t kFrameBacklogBytes = 256 * 1024;
+// One this far behind even on ordinary events is not reading at all.
+constexpr size_t kClientBacklogBytes = 16 * 1024 * 1024;
 
 std::vector<Board> g_boards;
 std::vector<Client> g_clients;
@@ -236,15 +247,43 @@ std::string g_boardDir;
 bool g_pacing = true;
 bool g_verbose = false;
 
-void Broadcast(const std::string& line) {
-  const std::string out = line + "\n";
+// Writes what the client can take now, never waiting. False when it is gone.
+bool Flush(Client& c) {
+  while (!c.out.empty()) {
+    const ssize_t n = write(c.fd, c.out.data(), c.out.size());
+    if (n > 0) {
+      c.out.erase(0, (size_t)n);
+      continue;
+    }
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+    return false;
+  }
+  return true;
+}
+
+void Queue(Client& c, const std::string& text) {
+  if (c.gone) return;
+  c.out += text;
+  if (!Flush(c) || c.out.size() > kClientBacklogBytes) c.gone = true;
+}
+
+// Closes the clients that went away or stopped reading.
+void ReapClients() {
   for (auto it = g_clients.begin(); it != g_clients.end();) {
-    if (it->subscribed && !WriteAll(it->fd, out.data(), out.size())) {
+    if (it->gone) {
       close(it->fd);
       it = g_clients.erase(it);
     } else {
       ++it;
     }
+  }
+}
+
+void Broadcast(const std::string& line) {
+  const std::string out = line + "\n";
+  for (auto& c : g_clients) {
+    if (c.subscribed) Queue(c, out);
   }
 }
 
@@ -272,16 +311,27 @@ bool WantFrames() {
   return false;
 }
 
+// Frames come about 1500 a second. A reader that cannot keep up (a busy
+// GUI) used to stall the simulator here, and with it the bus: replies came
+// late, the host's chain timed out, and the cadence it measured was the
+// reader's. Now it misses frames instead, and is told how many before the
+// next one it gets.
 void BroadcastFrame(const std::string& json, int address) {
   const std::string out = Stamp(json, address) + "\n";
-  for (auto it = g_clients.begin(); it != g_clients.end();) {
-    if (it->subscribed && it->frames &&
-        !WriteAll(it->fd, out.data(), out.size())) {
-      close(it->fd);
-      it = g_clients.erase(it);
-    } else {
-      ++it;
+  for (auto& c : g_clients) {
+    if (!c.subscribed || !c.frames || c.gone) continue;
+    if (c.out.size() > kFrameBacklogBytes) {
+      c.framesDropped++;
+      continue;
     }
+    if (c.framesDropped > 0) {
+      Queue(c, Format("{\"seq\":%llu,\"t\":%.6f,\"ev\":\"framesDropped\","
+                      "\"count\":%llu}\n",
+                      (unsigned long long)++g_seq, NowUs() / 1e6,
+                      (unsigned long long)c.framesDropped));
+      c.framesDropped = 0;
+    }
+    Queue(c, out);
   }
 }
 
@@ -1123,8 +1173,11 @@ int main(int argc, char** argv) {
 
   uint64_t nextStatsUs = NowUs() + 1000000;
   for (;;) {
+    ReapClients();
     fd_set readSet;
+    fd_set writeSet;
     FD_ZERO(&readSet);
+    FD_ZERO(&writeSet);
     int maxFd = 0;
     auto add = [&](int fd) {
       if (fd < 0) return;
@@ -1138,7 +1191,10 @@ int main(int argc, char** argv) {
       add(b.busFd);
       add(b.ctlFd);
     }
-    for (auto& c : g_clients) add(c.fd);
+    for (auto& c : g_clients) {
+      add(c.fd);
+      if (!c.out.empty()) FD_SET(c.fd, &writeSet);
+    }
 
     timeval timeout = {0, 200000};
     if (WirePending()) {
@@ -1147,7 +1203,7 @@ int main(int argc, char** argv) {
       if (wait < 1500) wait = 0;
       timeout = {0, (int)wait};
     }
-    const int ready = select(maxFd + 1, &readSet, nullptr, nullptr, &timeout);
+    const int ready = select(maxFd + 1, &readSet, &writeSet, nullptr, &timeout);
     if (ready < 0 && errno != EINTR) {
       perror("select");
       return 1;
@@ -1202,6 +1258,9 @@ int main(int argc, char** argv) {
             BoardEnded(b);
           }
         }
+      }
+      for (auto& c : g_clients) {
+        if (FD_ISSET(c.fd, &writeSet) && !Flush(c)) c.gone = true;
       }
       for (size_t i = 0; i < g_clients.size(); i++) {
         Client& c = g_clients[i];
