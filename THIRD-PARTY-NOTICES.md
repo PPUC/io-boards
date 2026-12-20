@@ -14,7 +14,7 @@ builds on. None of their code is in it, so they are not listed here.
 | Arduino-Pico core | 6.3.2 | `LGPL-2.1-or-later` |
 | Raspberry Pi Pico SDK (in the core) | 2.3.1 | `BSD-3-Clause` |
 | TinyUSB (in the Pico SDK) | commit `86ad6e5` | `MIT` |
-| Adafruit NeoPixel, PPUC fork | commit `b1dc07a` (1.15.5) | `LGPL-3.0-or-later` |
+| Adafruit NeoPixel, PPUC fork | commit `b60828e` (1.16.0) | `LGPL-3.0-or-later` |
 | WS2812FX, PPUC fork | commit `0f99243` (1.4.7) | `MIT` |
 | Bounce2 | commit `6545c10` (2.72) | `MIT` |
 | WavePWM | commit `76b1f1f` (0.1.0) | `CC-BY-4.0` |
@@ -109,8 +109,10 @@ THE SOFTWARE.
 
 - Upstream: https://github.com/adafruit/Adafruit_NeoPixel
 - Fork used: https://github.com/PPUC/Adafruit_NeoPixel
-- Version: commit `b1dc07a3dd6d019afd0a15bb59f20abc41e6225a` (library version
-  1.15.5); the fork changes the RP2040 output to use DMA where available
+- Version: commit `b60828e2f034e091db348a1ed90e26232fdb5098` (library version
+  1.16.0); the fork changes the RP2040 output to use DMA where available,
+  waiting for the previous frame and its latch and sending a copy of the
+  pixels
 - Licence: `LGPL-3.0-or-later`
 - Copyright (c) Adafruit Industries. Written by Phil Burgess, with
   contributions by PJRC, Michael Miller and other members of the open source
