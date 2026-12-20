@@ -10,6 +10,7 @@
 #include "../EventDispatcher/EventDispatcher.h"
 #include "../PPUCBoardTypes.h"
 #include "PioAllocation.h"
+#include "SwitchMatrixTiming.h"
 #include "hardware/gpio.h"
 #include "hardware/irq.h"
 #include "hardware/pio.h"
@@ -41,6 +42,13 @@ class SwitchMatrix : public EventListener {
   }
 
   void setActiveLow() { activeLow = true; }
+  // How long a column is strobed and when the rows are read, in microseconds;
+  // false for a value out of range (SwitchMatrixTiming.h). Taken when the
+  // reader starts.
+  bool setStrobeTime(uint32_t us);
+  bool setReadDelay(uint32_t us);
+  uint32_t strobeTime() const { return strobeUs; }
+  uint32_t readDelay() const { return readDelayUs; }
   bool setNumRows(uint8_t n);
   void registerSwitch(byte p, byte n);
   void resetConfig();
@@ -91,6 +99,8 @@ class SwitchMatrix : public EventListener {
   SwitchMatrixProfile profile = {0, 0, 0, 0};
   bool activeLow = false;
   uint8_t numRows = 4;
+  uint32_t strobeUs = switch_matrix_timing::kDefaultStrobeUs;
+  uint32_t readDelayUs = switch_matrix_timing::kDefaultReadDelayUs;
   bool running = false;
   bool active = false;
   bool columnsProgramLoaded = false;

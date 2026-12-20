@@ -262,6 +262,10 @@ void IOBoardController::handleSwitchMatrixConfig(ConfigEvent *event) {
           reportConfigError();
         }
         break;
+      case CONFIG_TOPIC_STROBE_TIME:
+      case CONFIG_TOPIC_READ_DELAY:
+        // IO_16x8_matrix scans at its own fixed clock (StrobedSwitchMatrix).
+        break;
       case CONFIG_TOPIC_PORT:
         port = event->value;
         break;
@@ -298,6 +302,16 @@ void IOBoardController::handleSwitchMatrixConfig(ConfigEvent *event) {
         const uint8_t matrixPinsUsed = _switchMatrix->matrixPinsUsed();
         _switches->setNumSwitches(
             matrixPinsUsed < MAX_SWITCHES ? MAX_SWITCHES - matrixPinsUsed : 0);
+      }
+      break;
+    case CONFIG_TOPIC_STROBE_TIME:
+      if (!_switchMatrix->setStrobeTime(event->value)) {
+        reportConfigError();
+      }
+      break;
+    case CONFIG_TOPIC_READ_DELAY:
+      if (!_switchMatrix->setReadDelay(event->value)) {
+        reportConfigError();
       }
       break;
     case CONFIG_TOPIC_PORT:

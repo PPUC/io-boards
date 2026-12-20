@@ -408,9 +408,11 @@ Fixed:
     against a baseline masked to four. With the matrix rows above its inputs
     pulled up no read matched: an interrupt per sample. It reads four.
 
-  The rows are read 16 cycles (80 ns) into a 32-cycle strobe. That is enough
-  for the simulator, which has no line settling; whether the real rows settle
-  in that time needs a measurement on the board. `pio_tests` checks every
+  The rows were read 16 cycles (80 ns) into a 32-cycle strobe at the 200 MHz
+  system clock. Measured on a real board after the fix, the 160 ns strobe was
+  far too short; since 0.5.13 both state machines run divided down to a 250 us
+  strobe read after 100 us, or what the board's `strobeTime` and `readDelay`
+  say (`SwitchMatrixTiming.h`), and `pio_tests` checks both in cycles. `pio_tests` checks every
   position, both polarities, both row counts, the strobe order and ghosting;
   `sim_tests` every position on the whole board in both modes, and that the
   two modes agree.

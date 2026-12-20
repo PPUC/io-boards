@@ -161,6 +161,13 @@
 // overheat, whatever the host does. 0, or a firmware that does not know the
 // key (before 0.5.12), means no cool-down.
 #define CONFIG_TOPIC_COOL_DOWN_TIME 101             //
+// Under CONFIG_TOPIC_SWITCH_MATRIX, IO_16_8_1's four-column matrix: how many
+// microseconds each column is strobed, and how many after its strobe began the
+// rows are read (IODevices/SwitchMatrixTiming.h, which also has the ranges). A
+// value out of range is refused. A board that never receives them uses 250 us
+// and 100 us; firmware before 0.5.13 ignores them and strobes for 160 ns.
+#define CONFIG_TOPIC_STROBE_TIME 61                 //
+#define CONFIG_TOPIC_READ_DELAY 62                  //
 
 // Whether a fast-flip output stays on for as long as its switch is closed - a
 // flipper - rather than firing a pulse - a sling, a jet. A flipper's power

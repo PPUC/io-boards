@@ -625,6 +625,18 @@ board declares, and refuses a device on a pin the board does not have
 
 Every board also drives a WS2812 string on GPIO 29.
 
+- **`SwitchMatrix`'s timing is two clock dividers** (`SwitchMatrixTiming.h`,
+  since 0.5.13). The columns program holds a column 32 cycles, the rows program
+  reads 16 cycles after the edge; the columns machine's divider makes the
+  strobe (default 250 us), the rows machine's the read delay (default 100 us).
+  `CONFIG_TOPIC_STROBE_TIME` and `CONFIG_TOPIC_READ_DELAY` under
+  `CONFIG_TOPIC_SWITCH_MATRIX` set them in microseconds: 20-5000 us, the read
+  by three quarters of the strobe at the latest; a value out of range is
+  refused. The programs stay as they are (26 of 32 slots). Before 0.5.13 both
+  machines ran at the system clock: a 160 ns strobe, read after 80 ns. Older
+  firmware ignores the keys. `pio_tests` measures both in cycles,
+  `test/test_switch_matrix_timing` the dividers and ranges. `IO_16x8_matrix`
+  ignores the keys: its scan has its own clock.
 - **`SwitchMatrix` stays a 4-column scan for `IO_16_8_1`.** `IO_16x8_matrix`
   does not widen it; it has its own driver, `StrobedSwitchMatrix`, and its own
   PIO program (`SwitchMatrixPIO/StrobedMatrix8x16.pio`). One state machine

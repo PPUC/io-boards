@@ -6,6 +6,7 @@
 #include "SwitchMatrixPIO/ActiveLow4Columns.pio.h"
 #include "SwitchMatrixPIO/ActiveLow4Rows.pio.h"
 #include "SwitchMatrixPIO/ActiveLow8Rows.pio.h"
+#include "hardware/clocks.h"
 
 SwitchMatrix* SwitchMatrix::instance = nullptr;
 
@@ -34,6 +35,28 @@ bool SwitchMatrix::supportsRows(uint8_t n) const {
     return false;
   }
   return (profile.supportedRowsMask & (1u << n)) != 0;
+}
+
+bool SwitchMatrix::setStrobeTime(uint32_t us) {
+  if (!switch_matrix_timing::validStrobe(us)) {
+    return false;
+  }
+  strobeUs = us;
+  // A read delay that fitted the longer strobe may not fit this one: then
+  // the default's share of it.
+  if (!switch_matrix_timing::validReadDelay(readDelayUs, strobeUs)) {
+    readDelayUs = strobeUs * switch_matrix_timing::kDefaultReadDelayUs /
+                  switch_matrix_timing::kDefaultStrobeUs;
+  }
+  return true;
+}
+
+bool SwitchMatrix::setReadDelay(uint32_t us) {
+  if (!switch_matrix_timing::validReadDelay(us, strobeUs)) {
+    return false;
+  }
+  readDelayUs = us;
+  return true;
 }
 
 bool SwitchMatrix::setNumRows(uint8_t n) {
@@ -199,6 +222,14 @@ void SwitchMatrix::startReader() {
   // OUT_BASE 0, GPIO 15-18 never carried a strobe, and the rows program waited
   // for one forever.
   sm_config_set_set_pins(&c_columns, profile.columnsBasePin, profile.columns);
+  // Both machines run slower than the system clock: the columns program
+  // holds a column for strobeUs, the rows program reads readDelayUs into it
+  // (SwitchMatrixTiming.h). Without these the strobe was 160 ns.
+  const uint32_t sysHz = clock_get_hz(clk_sys);
+  sm_config_set_clkdiv(&c_columns,
+                       switch_matrix_timing::columnsClkdiv(sysHz, strobeUs));
+  sm_config_set_clkdiv(&c_rows,
+                       switch_matrix_timing::rowsClkdiv(sysHz, readDelayUs));
   for (uint i = 0; i < profile.columns; i++) {
     pio_gpio_init(pio, profile.columnsBasePin + i);
   }
@@ -265,6 +296,8 @@ void SwitchMatrix::resetConfig() {
 
   activeLow = false;
   numRows = profile.maxRows >= 4 ? 4 : profile.maxRows;
+  strobeUs = switch_matrix_timing::kDefaultStrobeUs;
+  readDelayUs = switch_matrix_timing::kDefaultReadDelayUs;
   loadedActiveLow = false;
   loadedNumRows = 4;
   active = false;

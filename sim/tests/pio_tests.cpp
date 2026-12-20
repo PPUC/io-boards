@@ -14,6 +14,7 @@
 // This replaces tools/simulate-switch-readers.py: the dedicated readers'
 // checks are here, cycle for cycle the same.
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -27,6 +28,7 @@
 #include "IODevices/SwitchMatrixPIO/ActiveHigh4Rows.pio.h"
 #include "IODevices/SwitchMatrixPIO/ActiveHigh8Rows.pio.h"
 #include "IODevices/SwitchMatrixPIO/ActiveLow4Columns.pio.h"
+#include "IODevices/SwitchMatrixTiming.h"
 #include "IODevices/SwitchMatrixPIO/ActiveLow4Rows.pio.h"
 #include "IODevices/SwitchMatrixPIO/ActiveLow8Rows.pio.h"
 #include "IODevices/SwitchMatrixPIO/StrobedMatrix8x16.pio.h"
@@ -428,7 +430,10 @@ struct FourColumnRig {
   uint32_t columnsMask = 0;
   uint8_t slotsUsed = 0;
 
-  FourColumnRig(uint8_t r, bool low) : rows(r), activeLow(low) {
+  FourColumnRig(uint8_t r, bool low,
+                uint32_t strobeUs = switch_matrix_timing::kDefaultStrobeUs,
+                uint32_t readDelayUs = switch_matrix_timing::kDefaultReadDelayUs)
+      : rows(r), activeLow(low) {
     const auto& m = profile.matrix;
     pins.SetMatrixGeometry(rows, activeLow);
     chip.model = &pins;
@@ -460,6 +465,11 @@ struct FourColumnRig {
     const uint8_t rowsBase = (uint8_t)(m.columnsBasePin - rows);
     sm_config_set_in_pins(&rc, rowsBase);
     sm_config_set_in_shift(&rc, false, false, 0);
+    // The dividers SwitchMatrix::startReader() sets.
+    sm_config_set_clkdiv(&cc, switch_matrix_timing::columnsClkdiv(
+                                  (uint32_t)kSysHz, strobeUs));
+    sm_config_set_clkdiv(&rc, switch_matrix_timing::rowsClkdiv(
+                                  (uint32_t)kSysHz, readDelayUs));
     columnsMask = ((1u << m.columns) - 1u) << m.columnsBasePin;
     chip.block[0].pinsOwned =
         columnsMask | (((1u << rows) - 1u) << rowsBase);
@@ -501,6 +511,62 @@ struct FourColumnRig {
   }
 };
 
+// How long a column is strobed and when the rows are read, in system clock
+// cycles: the dividers SwitchMatrixTiming.h computes for the defaults and for a
+// configured value.
+void TestFourColumnTiming(uint32_t strobeUs, uint32_t readDelayUs) {
+  printf("IO_16_8_1 matrix timing, %u us strobe, read after %u us\n", strobeUs,
+         readDelayUs);
+  FourColumnRig rig(8, true, strobeUs, readDelayUs);
+  std::vector<double> starts;  // when a column became active
+  std::vector<double> reads;   // when the rows program read the rows
+  uint32_t last = 0;
+  rig.chip.onOutputs = [&](uint32_t values, uint32_t driven) {
+    const uint32_t active = ~values & driven & rig.columnsMask;
+    if (active && active != last) starts.push_back(rig.chip.now);
+    last = active;
+  };
+  rig.chip.onPinRead = [&](double at) { reads.push_back(at); };
+  // Three scans of four columns and the release slot.
+  rig.Drain(3 * 5 * strobeUs / 1000.0 + 1);
+  rig.chip.onOutputs = nullptr;
+  rig.chip.onPinRead = nullptr;
+  const double strobe = strobeUs * kSysHz / 1e6;  // cycles
+  const double read = readDelayUs * kSysHz / 1e6;
+  const double rowsCycle = switch_matrix_timing::rowsClkdiv((uint32_t)kSysHz,
+                                                            readDelayUs);
+  // Columns 1 to 4 follow each other; the release slot after column 4 is as
+  // long as a strobe, so every start is one strobe after the last but the
+  // first of a scan, which is two.
+  bool held = starts.size() >= 8;
+  for (size_t i = 1; i < starts.size(); i++) {
+    const double gap = starts[i] - starts[i - 1];
+    const bool one = std::abs(gap - strobe) <= 2;
+    const bool two = std::abs(gap - 2 * strobe) <= 2;
+    held = held && (i % 4 == 0 ? two : one);
+  }
+  Check(held, "every column is strobed " + std::to_string(strobeUs) + " us (" +
+                  std::to_string((long)strobe) + " cycles)");
+  // Each read: the read delay after the column began, give or take one cycle
+  // of the rows machine waiting for the edge. Not the first scan's: the rows
+  // machine starts three instructions after the columns machine.
+  bool onTime = reads.size() >= 8;
+  std::string offsets;
+  for (size_t i = 4; i < reads.size(); i++) {
+    const double at = reads[i];
+    double begun = -1;
+    for (double s : starts)
+      if (s <= at) begun = s;
+    const double offset = at - begun;
+    onTime = onTime && begun >= 0 && offset >= read - 2 &&
+             offset <= read + rowsCycle + 2 && offset < strobe;
+    if (offsets.size() < 40) offsets += " " + std::to_string((long)offset);
+  }
+  Check(onTime, "the rows are read " + std::to_string(readDelayUs) +
+                    " us into the strobe (" + std::to_string((long)read) +
+                    " cycles; measured" + offsets + ")");
+}
+
 void TestFourColumnMatrix(uint8_t rows, bool activeLow) {
   printf("IO_16_8_1 matrix, %u rows, %s\n", rows,
          activeLow ? "active-low" : "active-high");
@@ -522,7 +588,7 @@ void TestFourColumnMatrix(uint8_t rows, bool activeLow) {
         if ((active >> pin) & 1u) order.push_back(pin);
     last = active;
   };
-  const auto idle = rig.Drain(1);
+  const auto idle = rig.Drain(4);
   rig.chip.onOutputs = nullptr;
   Check(oneActive, std::string("never strobes two columns at once"));
   const std::vector<uint8_t> expected = {15, 16, 17, 18, 15, 16, 17, 18};
@@ -537,9 +603,9 @@ void TestFourColumnMatrix(uint8_t rows, bool activeLow) {
   std::string wrong;
   for (int pos = 0; pos < positions; pos++) {
     rig.pins.SetMatrixClosed((uint8_t)pos, true);
-    const auto closed = rig.Drain(0.2);
+    const auto closed = rig.Drain(4);
     rig.pins.SetMatrixClosed((uint8_t)pos, false);
-    const auto opened = rig.Drain(0.2);
+    const auto opened = rig.Drain(4);
     if (!(closed.size() == 1 && closed[0] == std::vector<int>{pos} &&
           opened.size() == 1 && opened[0].empty()))
       wrong += " " + std::to_string(pos);
@@ -553,7 +619,7 @@ void TestFourColumnMatrix(uint8_t rows, bool activeLow) {
   rig.pins.SetMatrixClosed(0 * rows + 0, true);
   rig.pins.SetMatrixClosed(0 * rows + 1, true);
   rig.pins.SetMatrixClosed(1 * rows + 0, true);
-  const auto ghost = rig.Drain(0.3);
+  const auto ghost = rig.Drain(4);
   const std::vector<int> fourCorners = {0, 1, rows, rows + 1};
   Check(!ghost.empty() && ghost.back() == fourCorners,
         "without diodes, three corners closed read the fourth as a ghost");
@@ -659,6 +725,9 @@ int main() {
     TestFourColumnMatrix(4, true);
     TestFourColumnMatrix(4, false);
     TestFourColumnMatrix(8, false);
+    TestFourColumnTiming(switch_matrix_timing::kDefaultStrobeUs,
+                         switch_matrix_timing::kDefaultReadDelayUs);
+    TestFourColumnTiming(1000, 300);
     TestLampMatrix();
   } catch (const pio::PioUnsupported& e) {
     printf("unsupported instruction, extend sim/pio/PioEngine.cpp: %s\n",
