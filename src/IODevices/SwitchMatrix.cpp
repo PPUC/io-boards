@@ -194,13 +194,22 @@ void SwitchMatrix::startReader() {
             : active_high_8_rows_pio_program_get_default_config(rows_offset);
   }
 
-  sm_config_set_in_pins(&c_columns, profile.columnsBasePin);
+  // The columns program drives the columns with `set pins`, so they are its SET
+  // pins. This used to configure only in_pins: `out pins, 4` then wrote
+  // OUT_BASE 0, GPIO 15-18 never carried a strobe, and the rows program waited
+  // for one forever.
+  sm_config_set_set_pins(&c_columns, profile.columnsBasePin, profile.columns);
   for (uint i = 0; i < profile.columns; i++) {
     pio_gpio_init(pio, profile.columnsBasePin + i);
   }
+  // Released before they become outputs, so enabling the drivers strobes no
+  // column.
+  const uint32_t columnsMask = ((1u << profile.columns) - 1u)
+                               << profile.columnsBasePin;
+  pio_sm_set_pins_with_mask(pio, sm_columns, loadedActiveLow ? columnsMask : 0u,
+                            columnsMask);
   pio_sm_set_consecutive_pindirs(pio, sm_columns, profile.columnsBasePin,
                                  profile.columns, true);
-  sm_config_set_out_shift(&c_columns, false, false, 0);
   pio_sm_init(pio, sm_columns, columns_offset, &c_columns);
   pio_sm_set_enabled(pio, sm_columns, true);
 

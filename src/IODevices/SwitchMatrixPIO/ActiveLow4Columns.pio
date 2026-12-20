@@ -1,16 +1,21 @@
+; Strobes IO_16_8_1's four matrix columns (GPIO 15-18), one low at a time.
+;
+; `set pins` rather than `out pins`: five instructions instead of the eleven
+; this used to take, so the columns and the rows program fit one PIO block
+; (32 instruction slots) together. They have to share a block, and the old
+; pair needed 36 slots, so the matrix never loaded. `set` also needs no OSR
+; shifting to decide which bits reach the pins; SwitchMatrix::startReader()
+; sets the SET base to the first column and the count to 4.
+;
+; Each column is held 32 cycles, and the rows program reads 16 cycles in, once
+; the rows have settled. Between scans every column is released for 32 cycles:
+; longer than the rows program needs to compare and report, so it is back at
+; its first `wait` before column 1 comes round again.
 .program active_low_4_columns_pio
 .wrap_target
-    set y, 1
-    mov isr, ~y      ; initialize ISR with 0xFFFFFFFE
-    set y, 0         ; Y = 0
-    mov x, ~y        ; X = 0xFFFFFFFF
-    set y, 3         ; 4 columns (0-3)
-    nop [16]         ; short delay to let other state machines perform debouncing
-
-loop:
-    mov osr, isr     ; copy ISR to OSR for output
-    out pins, 4      ; set 4 pins for columns, one is LOW, others HIGH
-    in x, 1          ; shift left ISR by 1 bit
-    nop [16]         ; short delay to let other state machines read rows
-    jmp y-- loop     ; decrement Y, loop until Y < 0
+    set pins, 0b1110 [31]   ; column 1 (GPIO 15) low
+    set pins, 0b1101 [31]   ; column 2 (GPIO 16) low
+    set pins, 0b1011 [31]   ; column 3 (GPIO 17) low
+    set pins, 0b0111 [31]   ; column 4 (GPIO 18) low
+    set pins, 0b1111 [31]   ; all released while the rows program compares
 .wrap

@@ -44,8 +44,8 @@ also gives config-tool-qt a live picture of the machine: attract mode without
 a table or hardware, clickable switches, coil pulses, and findings about the
 configuration before anything is wired.
 
-It found a defect on its first day, since fixed: see Known firmware defects
-below.
+It found a defect on its first day, and four more in `IO_16_8_1`'s matrix
+since; all are fixed: see Known firmware defects below.
 
 ## Decisions
 
@@ -313,7 +313,8 @@ finds `ppuc-scoreboard-preview`.
   boards sharing the switch chain at 250 output frames a second; and the
   strobed matrix in both modes - every position arriving as itself exactly
   once, active-low, a ghost without diodes, FIFO and PIO mode hearing the
-  same events for the same presses. CI runs the whole suite a second time
+  same events for the same presses; and `IO_16_8_1`'s four-column matrix the
+  same way, with 8 and 4 rows, active-low and active-high. CI runs the whole suite a second time
   with every board in PIO mode (`PPUC_SIM_ARGS="--pio all"`).
 - **io-boards PIO tests** (`sim/tests/pio_tests.cpp`, in CI after the
   `IO_16_8_1` build): every program on the interpreter, configured as the
@@ -324,7 +325,11 @@ finds `ppuc-scoreboard-preview`.
   `Opto_16`'s never drives a pin. The strobed matrix strobes GPIO 19-24 and
   26-27 in that order, one at a time, every sample tagged, and every position
   decoded by `StrobedSwitchMatrixLogic` as itself in both polarities; three
-  corners without diodes read the fourth. The lamp matrix lights only the
+  corners without diodes read the fourth. `IO_16_8_1`'s matrix programs fit
+  one block together, strobe GPIO 15-18 in turn, one at a time, and report
+  every position once at its place, with 4 and 8 rows in both polarities,
+  ghost included; the 4- and 8-input readers beside it report each change
+  once with the rows above them pulled up. The lamp matrix lights only the
   crossings of lit lamps, 252 us of every 266 us slot, with everything off
   between columns and when unfed. These replaced
   `tools/simulate-switch-readers.py`: its checks are there, cycle for cycle,
@@ -344,28 +349,34 @@ CI from fetching anything for the same reason.
 
 ## Known firmware defects
 
-Found with the simulator; the tests note them (`KNOWN DEFECT`) and pass
-until they are fixed. Open, all in `IO_16_8_1`'s switch matrix, which has not
-run on hardware:
-
-- **The 4-column matrix cannot be loaded** (2026-12-19, both modes). Its two
-  programs must share one PIO block, which has 32 instruction slots:
-  `active_low_4_columns` (11) with `active_low_4_rows` or `_8_rows` (25) need
-  36, the active-high pair 33. `SwitchMatrix::startReader()` fails to claim
-  them and raises `EVENT_ERROR` (`boardError`); the matrix never reports.
-- **Behind that, the columns program drives no column** (PIO mode, found by
-  running the program as configured). `startReader()` sets only `in_pins` for
-  the columns state machine, so `out pins, 4` writes OUT_BASE 0 with the
-  default count of 32, and with the shift left it configures, the bits it
-  takes are the top of the OSR: GPIO 15-18 never carry a one-low strobe.
-- **The 4-input reader beside an 8-row matrix reports without end** (PIO
-  mode). `active_low_4_switches_pio` reads eight pins (`in pins, 8`), while
-  `Switches` gives back a baseline masked to four. With the four pins above
-  its inputs high - the matrix rows, pulled up - no read ever matches: an
-  interrupt per sample, the failure 0.3.4 fixed for the 16-input reader.
+Found with the simulator. None is open.
 
 Fixed:
 
+- **IO_16_8_1's four-column matrix never reported** (found 2026-12-19, fixed
+  2026-12-20). Four defects stood behind one another; `IO_16_8_1` has not run
+  a matrix on hardware yet.
+  - The columns and the rows program must share one PIO block, which has 32
+    instruction slots, and needed 36 (active-low) or 33 (active-high). The
+    claim failed and `startReader()` raised `EVENT_ERROR`. The columns program
+    now strobes with `set pins` (5 instructions), the rows programs read and
+    compare in 21: 26 in all.
+  - The columns program drove no column: `startReader()` set only `in_pins`,
+    so `out pins, 4` wrote OUT_BASE 0. It now sets the SET pins to GPIO 15-18
+    and releases them before they become outputs.
+  - The active-high rows programs waited for a column to go *low*
+    (`wait 0 pin`), which in active-high is every column but the strobed one.
+    They wait for `1` now.
+  - The 4-input reader beside an 8-row matrix read eight pins (`in pins, 8`)
+    against a baseline masked to four. With the matrix rows above its inputs
+    pulled up no read matched: an interrupt per sample. It reads four.
+
+  The rows are read 16 cycles (80 ns) into a 32-cycle strobe. That is enough
+  for the simulator, which has no line settling; whether the real rows settle
+  in that time needs a measurement on the board. `pio_tests` checks every
+  position, both polarities, both row counts, the strobe order and ghosting;
+  `sim_tests` every position on the whole board in both modes, and that the
+  two modes agree.
 - **The watchdog's "3 s without a poll" never fired** (found and fixed
   2026-12-19). `EventDispatcher::running` was never set, so `getLastPoll()`
   always returned `millis()`. Only a stalled main loop cut the outputs; a host

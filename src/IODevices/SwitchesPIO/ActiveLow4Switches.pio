@@ -4,7 +4,7 @@
 
 loop:
     mov isr, null    ; ISR is 0x0
-    in pins, 8       ; read 4 switches to ISR
+    in pins, 4       ; read the 4 switches only: the pins above are matrix rows
     mov y, isr       ; copy ISR to Y for comparison
     jmp x!=y changed ; jump to "changed" if X (old state) != Y (new state)
 

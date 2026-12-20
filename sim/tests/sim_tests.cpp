@@ -945,23 +945,36 @@ void TestFifoAndPioModesAgree() {
   CHECK(fifo.size() == steps.size());
 }
 
-// IO_16_8_1's four-column matrix on its inputs. Its two programs do not fit
-// one PIO block (see "Known firmware defects" in docs/SIMULATOR.md), so the
-// board cannot start the reader, in either mode.
+// IO_16_8_1's four-column matrix on its own inputs: GPIO 15-18 strobe, the
+// rows sit below them. Every position in both modes, both row counts and both
+// polarities. Until 2026-12-20 its programs did not fit one PIO block, the
+// columns program drove no column, and the reader never reported.
 void TestFourColumnMatrix() {
-  for (const char* mode : {"", "--pio all"}) {
-    bool ok = false;
-    const std::vector<std::pair<int, bool>> steps = {{100, true}, {100, false}};
-    const auto heard = RunMatrix({"IO_16_8_1", 4, 4, true, mode}, steps, &ok);
-    REQUIRE(ok);
-    const std::vector<SwitchEvent> expected = {{100, true}, {100, false}};
-    if (!(heard == expected)) {
-      printf(
-          "  KNOWN DEFECT (%s mode): IO_16_8_1's matrix reader does not start; "
-          "heard %s\n",
-          mode[0] ? "PIO" : "FIFO", Describe(heard).c_str());
-    }
-  }
+  CheckEveryPosition({"IO_16_8_1", 8, 4, true, ""}, "FIFO mode, 8 rows");
+  CheckEveryPosition({"IO_16_8_1", 8, 4, true, "--pio all"},
+                     "PIO mode, 8 rows");
+  CheckEveryPosition({"IO_16_8_1", 4, 4, true, "--pio all"},
+                     "PIO mode, 4 rows");
+  CheckEveryPosition({"IO_16_8_1", 4, 4, false, "--pio all"},
+                     "PIO mode, 4 rows, active-high");
+}
+
+// Overlapping presses on the four-column matrix: the same events in both
+// modes.
+void TestFourColumnMatrixModesAgree() {
+  const std::vector<std::pair<int, bool>> steps = {
+      {100, true}, {131, true}, {100, false}, {115, true},
+      {116, true}, {131, false}, {116, false}, {115, false}};
+  bool ok = false;
+  const auto fifo = RunMatrix({"IO_16_8_1", 8, 4, true, ""}, steps, &ok);
+  REQUIRE(ok);
+  const auto pio = RunMatrix({"IO_16_8_1", 8, 4, true, "--pio all"}, steps, &ok);
+  REQUIRE(ok);
+  if (!(fifo == pio))
+    fprintf(stderr, "  FIFO %s\n  PIO  %s\n", Describe(fifo).c_str(),
+            Describe(pio).c_str());
+  CHECK(fifo == pio);
+  CHECK(fifo.size() == steps.size());
 }
 
 struct Test {
@@ -996,7 +1009,9 @@ int main(int argc, char** argv) {
       {"strobed matrix: active-low", TestStrobedMatrixActiveLow},
       {"strobed matrix: ghosting without diodes", TestStrobedMatrixGhosting},
       {"FIFO and PIO mode agree", TestFifoAndPioModesAgree},
-      {"four-column matrix", TestFourColumnMatrix},
+      {"four-column matrix: every position", TestFourColumnMatrix},
+      {"four-column matrix: FIFO and PIO mode agree",
+       TestFourColumnMatrixModesAgree},
   };
   const char* only = argc > 2 && argv[2][0] ? argv[2] : nullptr;
   if (const char* extra = getenv("PPUC_SIM_ARGS")) g_extraArgs = Split(extra);

@@ -23,7 +23,12 @@
 #include "IODevices/LampMatrixLogic.h"
 #include "IODevices/LampMatrixPIO/LampMatrix.pio.h"
 #include "IODevices/StrobedSwitchMatrixLogic.h"
+#include "IODevices/SwitchMatrixPIO/ActiveHigh4Columns.pio.h"
+#include "IODevices/SwitchMatrixPIO/ActiveHigh4Rows.pio.h"
+#include "IODevices/SwitchMatrixPIO/ActiveHigh8Rows.pio.h"
 #include "IODevices/SwitchMatrixPIO/ActiveLow4Columns.pio.h"
+#include "IODevices/SwitchMatrixPIO/ActiveLow4Rows.pio.h"
+#include "IODevices/SwitchMatrixPIO/ActiveLow8Rows.pio.h"
 #include "IODevices/SwitchMatrixPIO/StrobedMatrix8x16.pio.h"
 #include "IODevices/SwitchesPIO/ActiveLow16Switches.pio.h"
 #include "IODevices/SwitchesPIO/ActiveLow4Switches.pio.h"
@@ -242,19 +247,12 @@ void TestNarrowReaders() {
                                steps, kMs, true);
     CheckReportsOnce(run, steps, (1u << r.inputs) - 1u);
     Check(!run.drovePins, "never drives a pin");
-    // As the board has them: those pins are the matrix rows, pulled up.
+    // As the board has them: those pins are the matrix rows, pulled up. The
+    // 4-input reader used to read eight pins here and report without end.
     const auto real =
         RunReader(profile, r.program, r.defaults, r.inputs, false, steps, kMs);
-    if (real.reports.size() > steps.size()) {
-      printf(
-          "  KNOWN DEFECT: with the pins above its inputs high it reports %zu "
-          "times instead "
-          "of %zu:\n  it reads eight pins and the CPU gives back a baseline "
-          "masked to %u\n",
-          real.reports.size(), steps.size(), r.inputs);
-    } else {
-      CheckReportsOnce(real, steps, (1u << r.inputs) - 1u);
-    }
+    printf("  with the pins above its inputs high (matrix rows, pulled up):\n");
+    CheckReportsOnce(real, steps, (1u << r.inputs) - 1u);
   }
 }
 
@@ -418,45 +416,147 @@ void TestStrobedGhosting() {
 // --- IO_16_8_1's four-column matrix
 // ------------------------------------------------
 
-// The columns program as SwitchMatrix::startReader() configures it. Reported,
-// not failed: see "Known firmware defects" in docs/SIMULATOR.md.
-void TestFourColumnStrobe() {
-  printf(
-      "IO_16_8_1 matrix columns (active_low_4_columns_pio), as configured\n");
-  const auto profile = ppuc::board::profileFor(ppuc::v2::kBoardTypeIo16_8_1);
+// The columns and the rows program on one block, as SwitchMatrix::startReader()
+// loads and configures them, with the CPU's side reduced to reading the FIFO.
+struct FourColumnRig {
+  ppuc::board::Profile profile =
+      ppuc::board::profileFor(ppuc::v2::kBoardTypeIo16_8_1);
   pio::Chip chip;
-  pio::BoardPins pins(profile);
-  chip.model = &pins;
-  chip.block[0].Load(active_low_4_columns_pio_program.instructions,
-                     active_low_4_columns_pio_program.length, 0);
-  pio_sm_config c = active_low_4_columns_pio_program_get_default_config(0);
-  sm_config_set_in_pins(&c, profile.matrix.columnsBasePin);
-  sm_config_set_out_shift(&c, false, false, 0);
-  uint32_t columns = 0;
-  for (uint8_t i = 0; i < profile.matrix.columns; i++)
-    columns |= 1u << (profile.matrix.columnsBasePin + i);
-  chip.block[0].pinsOwned = columns;
-  chip.SetPadOutputs(0, columns);
-  chip.block[0].Init(0, 0, c);
-  chip.block[0].SetEnabled(0, true);
-  int oneLow = 0, otherwise = 0;
-  chip.onOutputs = [&](uint32_t values, uint32_t driven) {
-    const uint32_t low = ~values & driven & columns;
-    if (low && !(low & (low - 1)))
-      oneLow++;
-    else
-      otherwise++;
-  };
-  chip.Run(kMs / 10);
-  if (oneLow > 0 && otherwise == 0) {
-    Check(true, "drives one column low at a time");
-  } else {
-    printf(
-        "  KNOWN DEFECT: GPIO 15-18 never carry a one-low strobe: only in_pins "
-        "is set,\n"
-        "  so `out pins, 4` writes OUT_BASE 0 with the default count of 32, "
-        "shifted left\n");
+  pio::BoardPins pins{profile};
+  uint8_t rows;
+  bool activeLow;
+  uint32_t columnsMask = 0;
+  uint8_t slotsUsed = 0;
+
+  FourColumnRig(uint8_t r, bool low) : rows(r), activeLow(low) {
+    const auto& m = profile.matrix;
+    pins.SetMatrixGeometry(rows, activeLow);
+    chip.model = &pins;
+    const pio_program& columns =
+        low ? active_low_4_columns_pio_program : active_high_4_columns_pio_program;
+    const pio_program& rowsProgram =
+        low ? (rows == 4 ? active_low_4_rows_pio_program
+                         : active_low_8_rows_pio_program)
+            : (rows == 4 ? active_high_4_rows_pio_program
+                         : active_high_8_rows_pio_program);
+    slotsUsed = (uint8_t)(columns.length + rowsProgram.length);
+    if (slotsUsed > 32) return;
+    chip.block[0].Load(columns.instructions, columns.length, 0);
+    chip.block[0].Load(rowsProgram.instructions, rowsProgram.length,
+                       columns.length);
+    pio_sm_config cc =
+        low ? active_low_4_columns_pio_program_get_default_config(0)
+            : active_high_4_columns_pio_program_get_default_config(0);
+    sm_config_set_set_pins(&cc, m.columnsBasePin, m.columns);
+    pio_sm_config rc =
+        low ? (rows == 4 ? active_low_4_rows_pio_program_get_default_config(
+                               columns.length)
+                         : active_low_8_rows_pio_program_get_default_config(
+                               columns.length))
+            : (rows == 4 ? active_high_4_rows_pio_program_get_default_config(
+                               columns.length)
+                         : active_high_8_rows_pio_program_get_default_config(
+                               columns.length));
+    const uint8_t rowsBase = (uint8_t)(m.columnsBasePin - rows);
+    sm_config_set_in_pins(&rc, rowsBase);
+    sm_config_set_in_shift(&rc, false, false, 0);
+    columnsMask = ((1u << m.columns) - 1u) << m.columnsBasePin;
+    chip.block[0].pinsOwned =
+        columnsMask | (((1u << rows) - 1u) << rowsBase);
+    chip.SetPadOutputs(low ? columnsMask : 0u, columnsMask);
+    chip.block[0].Init(0, 0, cc);
+    chip.block[0].Init(1, columns.length, rc);
+    chip.block[0].SetEnabled(0, true);
+    chip.block[0].SetEnabled(1, true);
   }
+
+  bool loaded() const { return slotsUsed <= 32; }
+
+  // Positions closed, from a pushed word, as SwitchMatrix::handleRowChanges()
+  // reads it.
+  std::vector<int> Closed(uint32_t raw) const {
+    std::vector<int> closed;
+    for (int column = 0; column < 4; column++)
+      for (int row = 0; row < rows; row++) {
+        const bool bit = (raw >> ((3 - column) * rows + row)) & 1u;
+        if (bit != activeLow) closed.push_back(column * rows + row);
+      }
+    return closed;
+  }
+
+  // Runs for `ms` and returns the closed positions of every report.
+  std::vector<std::vector<int>> Drain(double ms) {
+    std::vector<std::vector<int>> reports;
+    const double end = chip.now + ms * kMs;
+    while (chip.now < end) {
+      chip.Run(kMs / 20);
+      auto& rx = chip.block[0].sm[1].rx;
+      while (!rx.empty()) {
+        reports.push_back(Closed(rx.front()));
+        rx.pop_front();
+        chip.block[0].irqFlags &= (uint8_t)~1u;  // the CPU's IRQ0 clear
+      }
+    }
+    return reports;
+  }
+};
+
+void TestFourColumnMatrix(uint8_t rows, bool activeLow) {
+  printf("IO_16_8_1 matrix, %u rows, %s\n", rows,
+         activeLow ? "active-low" : "active-high");
+  FourColumnRig rig(rows, activeLow);
+  Check(rig.loaded(), "columns and rows program fit one block (" +
+                          std::to_string(rig.slotsUsed) + " of 32 slots)");
+  if (!rig.loaded()) return;
+
+  // Strobe order and polarity: one column active at a time, GPIO 15 to 18.
+  std::vector<uint8_t> order;
+  bool oneActive = true;
+  uint32_t last = 0;
+  rig.chip.onOutputs = [&](uint32_t values, uint32_t driven) {
+    const uint32_t lv = activeLow ? ~values : values;
+    const uint32_t active = lv & driven & rig.columnsMask;
+    if (active & (active - 1)) oneActive = false;
+    if (active && active != last)
+      for (uint8_t pin = 0; pin < 32; pin++)
+        if ((active >> pin) & 1u) order.push_back(pin);
+    last = active;
+  };
+  const auto idle = rig.Drain(1);
+  rig.chip.onOutputs = nullptr;
+  Check(oneActive, std::string("never strobes two columns at once"));
+  const std::vector<uint8_t> expected = {15, 16, 17, 18, 15, 16, 17, 18};
+  Check(order.size() >= 8 &&
+            std::vector<uint8_t>(order.begin(), order.begin() + 8) == expected,
+        std::string("strobes GPIO 15, 16, 17, 18 in turn, ") +
+            (activeLow ? "low" : "high"));
+  Check(idle.empty(), "nothing closed: no report");
+
+  // Every position, closed and opened: one report each, at its own place.
+  const int positions = 4 * rows;
+  std::string wrong;
+  for (int pos = 0; pos < positions; pos++) {
+    rig.pins.SetMatrixClosed((uint8_t)pos, true);
+    const auto closed = rig.Drain(0.2);
+    rig.pins.SetMatrixClosed((uint8_t)pos, false);
+    const auto opened = rig.Drain(0.2);
+    if (!(closed.size() == 1 && closed[0] == std::vector<int>{pos} &&
+          opened.size() == 1 && opened[0].empty()))
+      wrong += " " + std::to_string(pos);
+  }
+  Check(wrong.empty(),
+        "every position arrives at its row and column, each change once" +
+            (wrong.empty() ? std::string() : " (wrong at" + wrong + ")"));
+
+  // Without diodes three corners of a rectangle read the fourth.
+  rig.pins.SetDiodes(false);
+  rig.pins.SetMatrixClosed(0 * rows + 0, true);
+  rig.pins.SetMatrixClosed(0 * rows + 1, true);
+  rig.pins.SetMatrixClosed(1 * rows + 0, true);
+  const auto ghost = rig.Drain(0.3);
+  const std::vector<int> fourCorners = {0, 1, rows, rows + 1};
+  Check(!ghost.empty() && ghost.back() == fourCorners,
+        "without diodes, three corners closed read the fourth as a ghost");
 }
 
 // --- the lamp matrix (Out_8x10)
@@ -555,7 +655,10 @@ int main() {
     TestStrobedPositions(false);
     TestStrobedPositions(true);
     TestStrobedGhosting();
-    TestFourColumnStrobe();
+    TestFourColumnMatrix(8, true);
+    TestFourColumnMatrix(4, true);
+    TestFourColumnMatrix(4, false);
+    TestFourColumnMatrix(8, false);
     TestLampMatrix();
   } catch (const pio::PioUnsupported& e) {
     printf("unsupported instruction, extend sim/pio/PioEngine.cpp: %s\n",

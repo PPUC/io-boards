@@ -646,10 +646,14 @@ Every board also drives a WS2812 string on GPIO 29.
   and `test/test_lamp_matrix`. The PIO setup around them is not testable on a
   host.
 
-The board simulator's PIO mode found three defects in `IO_16_8_1`'s matrix
-path - its two programs do not fit one PIO block, the columns program has no
-`out_pins`, the 4-input reader reads eight pins - listed under "Known firmware
-defects" in `docs/SIMULATOR.md`.
+The board simulator's PIO mode found four defects in `IO_16_8_1`'s matrix
+path, fixed 2026-12-20 and described under "Known firmware defects" in
+`docs/SIMULATOR.md`: the two programs did not fit one PIO block (now 5 + 21
+of 32 slots), the columns program drove no column (now `set pins` on GPIO
+15-18), the active-high rows waited for the wrong level, and the 4-input
+reader read eight pins. Keep the pair within 32 slots: they must share a
+block. Still to check on hardware: whether the rows settle within the 80 ns
+between strobe and read.
 
 **Not yet verified on hardware**, and to check before flipping
 `BoardTypeValidatedOnHardware()`:
