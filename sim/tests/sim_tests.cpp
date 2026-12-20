@@ -162,6 +162,7 @@ class Simulator {
   }
 
   bool ok() const { return m_ok; }
+  pid_t pid() const { return m_pid; }
   std::string StatePath() const { return m_socket + ".state"; }
 
   void Send(const std::string& line) {
@@ -1179,6 +1180,97 @@ void TestFourColumnMatrixModesAgree() {
   CHECK(fifo.size() == steps.size());
 }
 
+// The processes a pid has started, by `pgrep -P`.
+std::vector<pid_t> ChildrenOf(pid_t pid) {
+  std::vector<pid_t> children;
+  const std::string command = "pgrep -P " + std::to_string(pid);
+  FILE* out = popen(command.c_str(), "r");
+  if (!out) return children;
+  long child = 0;
+  while (fscanf(out, "%ld", &child) == 1) children.push_back((pid_t)child);
+  pclose(out);
+  return children;
+}
+
+bool Alive(pid_t pid) { return kill(pid, 0) == 0; }
+
+bool GoneWithin(const std::vector<pid_t>& pids, int ms) {
+  const auto end = Clock::now() + std::chrono::milliseconds(ms);
+  for (;;) {
+    bool any = false;
+    for (pid_t pid : pids) {
+      // A child of ours is a zombie until reaped: reap it.
+      waitpid(pid, nullptr, WNOHANG);
+      any = any || Alive(pid);
+    }
+    if (!any) return true;
+    if (Clock::now() > end) return false;
+    usleep(20000);
+  }
+}
+
+// A simulator whose starter is gone ends, and its boards with it: a test that
+// crashed or a tool that was killed leaves nothing spinning.
+void TestOrphanedSimulatorEnds() {
+  int report[2], go[2];
+  REQUIRE(pipe(report) == 0 && pipe(go) == 0);
+  const std::string socket = "/tmp/ppuc-sim-orphan-" +
+                             std::to_string(getpid()) + ".sock";
+  const pid_t starter = fork();
+  REQUIRE(starter >= 0);
+  if (starter == 0) {
+    // Starts the simulator, tells its pid once it is READY, and goes when
+    // told.
+    int out[2];
+    if (pipe(out) != 0) _exit(1);
+    const pid_t sim = fork();
+    if (sim == 0) {
+      dup2(out[1], STDOUT_FILENO);
+      close(out[0]);
+      close(out[1]);
+      const std::string binary = g_simDir + "/ppuc-io-sim";
+      execl(binary.c_str(), binary.c_str(), "--boards", "0:IO_16_8_1,1:Opto_16",
+            "--socket", socket.c_str(), (char*)nullptr);
+      _exit(127);
+    }
+    close(out[1]);
+    std::string text;
+    char c;
+    while (text.find("READY") == std::string::npos && read(out[0], &c, 1) == 1)
+      text += c;
+    const long pid = sim;
+    (void)!write(report[1], &pid, sizeof(pid));
+    (void)!read(go[0], &c, 1);
+    _exit(0);
+  }
+  close(report[1]);
+  close(go[0]);
+  long sim = 0;
+  REQUIRE(read(report[0], &sim, sizeof(sim)) == sizeof(sim));
+  close(report[0]);
+  const std::vector<pid_t> boards = ChildrenOf((pid_t)sim);
+  CHECK(boards.size() == 2);
+  CHECK(Alive((pid_t)sim));
+  (void)!write(go[1], "x", 1);
+  close(go[1]);
+  waitpid(starter, nullptr, 0);
+  std::vector<pid_t> all = boards;
+  all.push_back((pid_t)sim);
+  CHECK(GoneWithin(all, 2000));
+  for (pid_t pid : all) kill(pid, SIGKILL);
+}
+
+// The bus process killed outright: its boards see their sockets close and end.
+void TestBoardsEndWithTheirBus() {
+  Simulator sim("0:IO_16_8_1,1:Opto_16,2:Out_8x10");
+  REQUIRE(sim.ok());
+  const std::vector<pid_t> boards = ChildrenOf(sim.pid());
+  CHECK(boards.size() == 3);
+  kill(sim.pid(), SIGKILL);
+  CHECK(GoneWithin(boards, 2000));
+  for (pid_t pid : boards) kill(pid, SIGKILL);
+}
+
 struct Test {
   const char* name;
   void (*fn)();
@@ -1197,6 +1289,8 @@ int main(int argc, char** argv) {
       {"config is acknowledged, a bad pin refused", TestConfigIsAcknowledged},
       {"a damaged frame is the bus, not a refusal", TestDamagedFrameIsNotARefusal},
       {"every frame on the wire, decoded", TestFramesOnTheWire},
+      {"an orphaned simulator ends with its boards", TestOrphanedSimulatorEnds},
+      {"boards end with their bus process", TestBoardsEndWithTheirBus},
       {"a switch reaches the host", TestSwitchReachesHost},
       {"debounce swallows a glitch", TestDebounceSwallowsAGlitch},
       {"maxPulseTime ends a held coil", TestMaxPulseTimeEndsAHeldCoil},

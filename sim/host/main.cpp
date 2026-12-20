@@ -23,6 +23,9 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -101,6 +104,13 @@ std::set<int> NumberList(const std::string& csv) {
     if (!item.empty()) numbers.insert(atoi(item.c_str()));
   }
   return numbers;
+}
+
+// Not handed to the board processes: a board inheriting another board's end of
+// its socket pair, or the listening sockets, kept them open after this process
+// was gone, so no board saw EOF and none exited.
+void CloseOnExec(int fd) {
+  if (fd >= 0) fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
 }
 
 void SetNonBlocking(int fd) {
@@ -245,6 +255,11 @@ std::vector<Board> g_boards;
 std::vector<Client> g_clients;
 std::string g_boardDir;
 bool g_pacing = true;
+// Whoever started the simulator: when it is gone (a test that crashed, a tool
+// that was killed) the simulator ends with it rather than spin for nobody.
+// --stay keeps it running.
+pid_t g_parent = 0;
+bool g_stay = false;
 bool g_verbose = false;
 
 // Writes what the client can take now, never waiting. False when it is gone.
@@ -381,6 +396,8 @@ bool StartBoard(Board& board) {
   }
   close(bus[1]);
   close(ctl[1]);
+  CloseOnExec(bus[0]);
+  CloseOnExec(ctl[0]);
   board.pid = pid;
   board.busFd = bus[0];
   board.ctlFd = ctl[0];
@@ -1037,6 +1054,7 @@ int Listen(const std::string& path) {
     exit(2);
   }
   SetNonBlocking(fd);
+  CloseOnExec(fd);
   return fd;
 }
 
@@ -1074,7 +1092,9 @@ void Usage() {
       "  --pio all|<a,b>    run the boards' PIO programs on the interpreter\n"
       "                     (slower; default: their FIFO words are modelled)\n"
       "  --no-diodes all|<a,b>  switch matrices without diodes: ghosts\n"
-      "  --verbose          board events on stderr\n");
+      "  --verbose          board events on stderr\n"
+      "  --stay             keep running when the process that started it is "
+      "gone\n");
 }
 
 }  // namespace
@@ -1108,6 +1128,8 @@ int main(int argc, char** argv) {
       g_pacing = false;
     else if (arg == "--verbose")
       g_verbose = true;
+    else if (arg == "--stay")
+      g_stay = true;
     else {
       Usage();
       return 2;
@@ -1134,6 +1156,15 @@ int main(int argc, char** argv) {
   signal(SIGPIPE, SIG_IGN);
   signal(SIGINT, Cleanup);
   signal(SIGTERM, Cleanup);
+  signal(SIGHUP, Cleanup);
+  g_parent = getppid();
+#ifdef __linux__
+  if (!g_stay) {
+    prctl(PR_SET_PDEATHSIG, SIGTERM);
+    // The parent may have gone between fork and here.
+    if (getppid() != g_parent) Cleanup(0);
+  }
+#endif
 
   for (const auto& spec : specs) {
     Board b;
@@ -1204,6 +1235,10 @@ int main(int argc, char** argv) {
       timeout = {0, (int)wait};
     }
     const int ready = select(maxFd + 1, &readSet, &writeSet, nullptr, &timeout);
+    if (!g_stay && getppid() != g_parent) {
+      fprintf(stderr, "ppuc-io-sim: the process that started it is gone\n");
+      Cleanup(0);
+    }
     if (ready < 0 && errno != EINTR) {
       perror("select");
       return 1;
@@ -1212,6 +1247,7 @@ int main(int argc, char** argv) {
     if (ready > 0) {
       if (FD_ISSET(busListen, &readSet)) {
         const int fd = accept(busListen, nullptr, nullptr);
+        CloseOnExec(fd);
         if (fd >= 0) {
           if (g_hostFd >= 0) close(g_hostFd);  // one host on the bus
           g_hostFd = fd;
@@ -1221,6 +1257,7 @@ int main(int argc, char** argv) {
       }
       if (FD_ISSET(stateListen, &readSet)) {
         const int fd = accept(stateListen, nullptr, nullptr);
+        CloseOnExec(fd);
         if (fd >= 0) {
           SetNonBlocking(fd);
           g_clients.push_back({fd, "", false});

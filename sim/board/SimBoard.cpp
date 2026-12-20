@@ -45,6 +45,7 @@ constexpr ppuc::board::Profile kProfile = ppuc::board::self();
 
 int g_busFd = -1;
 int g_ctlFd = -1;
+pid_t g_parent = 0;
 uint8_t g_address = 0;
 std::mutex g_ctlWriteMutex;
 
@@ -688,6 +689,10 @@ void Tick() {
       }
     }
     if (passes % 100 == 0) {
+      // The bus process is gone: nothing reads or feeds this board any more.
+      // EOF on the bus and control sockets ends it first; this is for a
+      // socket something else still holds open.
+      if (getppid() != g_parent) _exit(0);
       CheckOutputsStayingOn();
       const uint32_t dropped = sim::BusRxDropped();
       if (dropped != lastDropped) {
@@ -703,6 +708,7 @@ void Tick() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  g_parent = getppid();
   bool watchdogCaused = false;
   bool pioMode = false;
   bool diodes = true;

@@ -161,6 +161,21 @@ user starts:
 - It is the bus.
 - It is the state API.
 
+Nothing outlives the one who started it:
+
+- `ppuc-io-sim` ends, and stops its boards, when the process that started it
+  is gone: a test that crashed, a tool that was killed. It looks once per
+  pass of its loop (at most every 200 ms); on Linux the kernel also sends it
+  SIGTERM (`PR_SET_PDEATHSIG`). `--stay` keeps it running, for a simulator
+  started from a shell that goes away.
+- A board process ends when its bus and control sockets close, so a
+  `ppuc-io-sim` killed outright takes its boards along. Its ends of the socket
+  pairs are close-on-exec: a board used to inherit the earlier boards' ends,
+  kept them open, and no board ever saw EOF. A board also checks its parent
+  every 100 ms.
+- `sim_tests` checks both: an orphaned simulator ends with its boards, and
+  boards end when their bus process is killed.
+
 `--absent 2` leaves a board of the configuration out, so libppuc's handling of
 a missing board can be exercised. As on a machine, libppuc then stops the
 startup unless that board is skipped (`--skip-boards`).
