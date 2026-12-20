@@ -267,6 +267,12 @@ Findings the simulator can see by itself:
 - `configRefused`: a board refused a configuration, with the tuple it
   refused (a coil on a pin the board does not have, two outputs on one PWM
   channel, ...)
+- `frameDamaged`: a board received a frame with a bad CRC (`crcFailures`, its
+  count since the board started). The firmware raises `EVENT_ERROR` for it as
+  for a refused setting; on the shared bus every board hears the same damaged
+  frame, so all of them report it at once. In the simulator that is a
+  collision (`collisions` in the `bus` line): a sender started while another
+  was still on the wire, for example a board answering late on a busy computer
 - `outputStaysOn`: a coil, motor or flasher still at full power after a
   second. That is either nothing bounding it or the host holding it; a hold
   winding or a held flipper is fine, which the reader has to decide from the

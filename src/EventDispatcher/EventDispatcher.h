@@ -108,6 +108,9 @@ class EventDispatcher {
   // When the host last polled this session, for the watchdog in main.cpp.
   // "Now" outside a session. See HostPollWatch.
   uint32_t getLastPoll();
+  // Frames received with a bad CRC since the board started: on RS485 two
+  // senders at once, or noise.
+  uint32_t rxCrcFailures() const { return v2RxCrcFail; }
   bool sawRs485Activity() const;
 
  private:

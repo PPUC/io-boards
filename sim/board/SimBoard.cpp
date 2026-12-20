@@ -128,6 +128,9 @@ struct BoardModel : public EventListener {
   uint32_t lampPort = 0;
   ConfigEvent last = ConfigEvent((uint8_t)0);
   bool running = false;  // EVENT_RUN seen: configuration is over
+  // Frames with a bad CRC already reported: EVENT_ERROR for one of them is the
+  // bus, not a refused configuration.
+  uint32_t crcFailures = 0;
 
   void clear() {
     switchPorts.clear();
@@ -153,7 +156,20 @@ struct BoardModel : public EventListener {
       case EVENT_RUN:
         running = event->value != 0;
         break;
-      case EVENT_ERROR:
+      case EVENT_ERROR: {
+        // A frame with a bad CRC raises it too, on every board at once: two
+        // senders on the wire (a collision) or noise. That is the bus, not
+        // the configuration.
+        const uint32_t failures =
+            ioBoardController.eventDispatcher()->rxCrcFailures();
+        if (failures != crcFailures) {
+          crcFailures = failures;
+          SendLine(Format(
+              "{\"ev\":\"finding\",\"kind\":\"frameDamaged\","
+              "\"crcFailures\":%u}",
+              failures));
+          break;
+        }
         // While configuring, the tuple just received is what the board
         // refused. Once running it is a resource the board could not claim,
         // such as PIO program space for a reader it was asked to start.
@@ -163,6 +179,7 @@ struct BoardModel : public EventListener {
             running ? "boardError" : "configRefused", last.topic, last.index,
             last.key, last.value));
         break;
+      }
     }
   }
 

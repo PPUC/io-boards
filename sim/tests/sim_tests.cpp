@@ -523,6 +523,34 @@ void TestConfigIsAcknowledged() {
              .empty());
 }
 
+// A frame damaged on the wire (two senders at once, noise) raises EVENT_ERROR
+// on every board that hears it. That is the bus, not a refused configuration.
+void TestDamagedFrameIsNotARefusal() {
+  Simulator sim("0:IO_16_8_1");
+  REQUIRE(sim.ok());
+  Host host(sim, 0);
+  host.Restart();
+  REQUIRE(host.Configure(Board0Config()));
+  uint8_t frame[64];
+  const size_t n = v2::BuildConfigFrame(frame, v2::kNoBoard, host.sequence++,
+                                        host.epoch, 0, CONFIG_TOPIC_PWM, 0,
+                                        CONFIG_TOPIC_PORT, 3);
+  frame[v2::kHeaderBytes] ^= 0x5a;
+  const size_t mark = sim.Mark();
+  sim.Write(frame, n);
+  const std::string damaged = sim.WaitFor(
+      [](const std::string& l) { return Value(l, "kind") == "frameDamaged"; },
+      1000, mark);
+  CHECK(!damaged.empty());
+  CHECK(Value(damaged, "crcFailures") == "1");
+  CHECK(sim.WaitFor(
+                [](const std::string& l) {
+                  return Value(l, "kind") == "configRefused";
+                },
+                300, mark)
+            .empty());
+}
+
 void TestSwitchReachesHost() {
   Simulator sim("0:IO_16_8_1");
   REQUIRE(sim.ok());
@@ -1008,6 +1036,7 @@ int main(int argc, char** argv) {
   signal(SIGPIPE, SIG_IGN);
   const Test tests[] = {
       {"config is acknowledged, a bad pin refused", TestConfigIsAcknowledged},
+      {"a damaged frame is the bus, not a refusal", TestDamagedFrameIsNotARefusal},
       {"a switch reaches the host", TestSwitchReachesHost},
       {"debounce swallows a glitch", TestDebounceSwallowsAGlitch},
       {"maxPulseTime ends a held coil", TestMaxPulseTimeEndsAHeldCoil},
