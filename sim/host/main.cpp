@@ -506,6 +506,59 @@ const char* FrameTypeName(uint8_t type) {
   }
 }
 
+// Admin frames are as long as their command says
+// (EventDispatcher::handleV2AdminFrame).
+constexpr int kAdminSized = -2;
+
+// An admin frame's payload: -2 until enough bytes are there to tell, -1 for a
+// command the protocol does not have.
+int AdminPayloadBytes(const std::vector<uint8_t>& b) {
+  const size_t prefix = v2::kHeaderBytes + v2::kAdminPrefixBytes;
+  if (b.size() < prefix) return -2;
+  size_t body = 0;
+  switch (b[v2::kHeaderBytes]) {
+    case v2::kAdminVersionQuery:
+    case v2::kAdminVersionReport:
+      body = v2::kAdminDataBytes;
+      break;
+    case v2::kAdminUpdateBegin:
+      body = v2::kUpdateBeginBodyBytes;
+      break;
+    case v2::kAdminUpdateBeginAck:
+    case v2::kAdminUpdateChunkAck:
+    case v2::kAdminUpdateResult:
+      body = v2::kUpdateAckBodyBytes;
+      break;
+    case v2::kAdminUpdateCommit:
+    case v2::kAdminStatsQuery:
+    case v2::kAdminDiagnosticsQuery:
+      body = 0;
+      break;
+    case v2::kAdminStatsReport:
+      body = v2::kStatsBodyBytes;
+      break;
+    case v2::kAdminDiagnosticsReport:
+      body = v2::kDiagnosticsBodyBytes;
+      break;
+    case v2::kAdminGiProgram:
+      body = v2::kGiProgramBodyBytes;
+      break;
+    case v2::kAdminLampColor:
+      body = v2::kLampColorBodyBytes;
+      break;
+    case v2::kAdminUpdateChunk: {
+      if (b.size() < prefix + v2::kUpdateChunkHeadBytes) return -2;
+      const uint16_t length = v2::ReadU16(&b[prefix + 4]);
+      if (length > v2::kAdminChunkBytes) return -1;
+      body = v2::kUpdateChunkHeadBytes + length;
+      break;
+    }
+    default:
+      return -1;
+  }
+  return (int)(v2::kAdminPrefixBytes + body);
+}
+
 // The payload's length, or -1 for a type the protocol does not have.
 int PayloadBytes(uint8_t type) {
   switch (type) {
@@ -526,7 +579,7 @@ int PayloadBytes(uint8_t type) {
     case v2::kFrameTrigger:
       return (int)v2::kTriggerPayloadBytes;
     case v2::kFrameAdmin:
-      return (int)v2::kAdminPayloadBytes;
+      return kAdminSized;
     case v2::kFrameSwitchRefresh:
     case v2::kFrameHeartbeat:
     case v2::kFrameError:
@@ -697,8 +750,19 @@ void CutFrames(int sender, bool flush, bool emit) {
       p.us.erase(p.us.begin(), p.us.begin() + skip);
     }
     if (p.bytes.empty()) return;
-    const int payload =
-        p.bytes.size() >= 2 ? PayloadBytes(p.bytes[1] & 0x0F) : 0;
+    int payload = p.bytes.size() >= 2 ? PayloadBytes(p.bytes[1] & 0x0F) : 0;
+    if (payload == kAdminSized) payload = AdminPayloadBytes(p.bytes);
+    if (payload == kAdminSized) {
+      // Not long enough yet to tell its command.
+      if (flush) {
+        if (emit)
+          EmitFrame(sender, p.bytes.data(), p.bytes.size(), p.us[0], false,
+                    true);
+        p.bytes.clear();
+        p.us.clear();
+      }
+      return;
+    }
     if (payload < 0) {
       // Not a frame's start: the sync byte was data.
       if (emit) EmitFrame(sender, p.bytes.data(), 1, p.us[0], false, true);

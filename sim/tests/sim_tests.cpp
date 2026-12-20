@@ -603,6 +603,29 @@ void TestFramesOnTheWire() {
   CHECK(Value(damaged, "crc") == "false");
   CHECK(Value(damaged, "collision") == "false");
 
+  // Admin frames are as long as their command: a 9-byte stats query, a
+  // 41-byte report.
+  const size_t statsMark = sim.Mark();
+  const size_t q =
+      v2::BuildStatsQueryFrame(frame, 0, host.sequence++, host.epoch);
+  sim.Write(frame, q);
+  const std::string report = sim.WaitFor(
+      [](const std::string& l) {
+        return Value(l, "ev") == "frame" && Value(l, "type") == "admin" &&
+               Value(l, "board") == "0";
+      },
+      1000, statsMark);
+  CHECK(Value(report, "crc") == "true");
+  CHECK(Value(report, "len") == "41");
+  CHECK(Value(report, "info").find("stats report") == 0);
+  CHECK(sim.WaitFor(
+                [](const std::string& l) {
+                  return Value(l, "ev") == "frame" &&
+                         Value(l, "type") == "noise";
+                },
+                100, statsMark)
+            .empty());
+
   host.coils = {7};
   host.Start();
   uint8_t coils[8] = {0x01}, lamps[32] = {0};
