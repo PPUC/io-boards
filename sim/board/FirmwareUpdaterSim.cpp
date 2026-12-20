@@ -2,13 +2,13 @@
 //
 // The real one stages the image in LittleFS and hands it to the core's OTA
 // bootloader. Here the transfer is taken as the board would take it - in
-// order, to the announced size - and the image is discarded: commit()
-// reboots the board as the bootloader would, with the reset cause of a
-// firmware update, into the same simulated firmware.
+// order, to the announced size - and the image is discarded. commit() only
+// says yes: as on the chip, the dispatcher then sends the UpdateResult, notes
+// the reset cause of a firmware update and restarts the board through its
+// reset path, here into the same simulated firmware. Rebooting inside
+// commit() lost the UpdateResult, and every update failed on the host.
 
 #include "FirmwareUpdater.h"
-#include "ResetCause.h"
-#include "hardware/watchdog.h"
 
 uint8_t FirmwareUpdater::begin(uint32_t imageBytes, uint16_t imageCrc) {
   m_state = State::kReceiving;
@@ -32,8 +32,7 @@ uint8_t FirmwareUpdater::chunk(uint32_t offset, const uint8_t*,
 
 uint8_t FirmwareUpdater::commit() {
   if (m_state != State::kStaged) return ppuc::v2::kUpdateNotStaged;
-  NoteRebootCause(ppuc::v2::kResetCauseFirmwareUpdate);
-  watchdog_reboot(0, 0, 0);
+  m_state = State::kIdle;
   return ppuc::v2::kUpdateOk;
 }
 

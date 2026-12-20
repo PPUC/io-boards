@@ -70,8 +70,10 @@ Compiled unchanged:
   WS2812FX and WavePWM libraries
 
 Not compiled: `FirmwareUpdater.cpp`. `sim/board/FirmwareUpdaterSim.cpp`
-takes a transfer in order and discards it, and a commit reboots the board
-with the reset cause of a firmware update.
+takes a transfer in order and discards it. A commit is answered with an
+`UpdateResult` and reboots the board, as on the chip three seconds later,
+with the reset cause of a firmware update, into the same firmware: the
+version does not change.
 
 The HAL (`sim/hal/SimHal.cpp`):
 
