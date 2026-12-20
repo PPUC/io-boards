@@ -283,11 +283,11 @@ GPLv3, which does not prevent commercial use but does carry its terms with it.
 `src/PPUCProtocolV2.h` and `src/PPUCBoardTypes.h` are compiled into host
 software under the same licence; libppuc is GPLv3 too.
 
-The firmware integrates modified versions of other projects with the permission
-of their authors:
+The firmware builds on ideas from these projects, with thanks to their authors,
+who agreed to their use in PPUC early on. It contains none of their code:
 
-* [sker65/pinball-lw3](https://github.com/sker65/pinball-lw3)
-* [bitfieldlabs/afterglow](https://github.com/bitfieldlabs/afterglow)
+* [bitfieldlabs/afterglow](https://github.com/bitfieldlabs/afterglow): the
+  heat-up and afterglow of lamps, which the boards render on their LEDs.
 * [bitfieldlabs/aggi](https://github.com/bitfieldlabs/aggi)
 
 The libraries and the Arduino core a firmware image is built from, with their

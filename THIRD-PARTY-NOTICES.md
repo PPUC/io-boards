@@ -6,8 +6,8 @@ sources of this repository together with the components below, all of which are
 pinned in `platformio.ini`. This file lists them with their licences, as their
 licences require when the firmware is distributed in binary form.
 
-The firmware's own sources also include modified code from other projects, used
-with the permission of their authors; `README.md` (section *Licence*) lists them.
+`README.md` (section *Licence*) credits the projects whose ideas the firmware
+builds on. None of their code is in it, so they are not listed here.
 
 | Component | Version | Licence (SPDX) |
 |---|---|---|
