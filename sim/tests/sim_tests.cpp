@@ -551,6 +551,76 @@ void TestDamagedFrameIsNotARefusal() {
             .empty());
 }
 
+// Every frame on the wire, decoded, for a client that asked: the host's
+// config frame and the board's acknowledgement, a damaged frame with its CRC
+// failed, and the output frames with what they switch.
+void TestFramesOnTheWire() {
+  Simulator sim("0:IO_16_8_1");
+  REQUIRE(sim.ok());
+  CHECK(sim.WaitFor(
+                [](const std::string& l) { return Value(l, "ev") == "frame"; },
+                200)
+            .empty());
+  sim.Send("{\"cmd\":\"frames\",\"on\":true}");
+  usleep(50000);
+  const size_t mark = sim.Mark();
+  Host host(sim, 0);
+  host.Restart();
+  REQUIRE(host.Configure(Board0Config()));
+  const std::string config = sim.WaitFor(
+      [](const std::string& l) {
+        return Value(l, "ev") == "frame" && Value(l, "type") == "config";
+      },
+      1000, mark);
+  CHECK(!config.empty());
+  CHECK(config.find("\"board\":") == std::string::npos);  // the host's
+  CHECK(Value(config, "crc") == "true");
+  CHECK(Value(config, "len") == "15");
+  CHECK(Value(config, "us") == "600");
+  CHECK(Value(config, "info").find("board 0, topic") == 0);
+  CHECK(Value(config, "hex").size() == 30);
+  CHECK(Value(config, "hex").rfind("a5", 0) == 0);
+  const std::string ack = sim.WaitFor(
+      [](const std::string& l) {
+        return Value(l, "ev") == "frame" && Value(l, "type") == "configAck";
+      },
+      1000, mark);
+  CHECK(Value(ack, "board") == "0");
+  CHECK(Value(ack, "info").find("accepted") != std::string::npos);
+
+  uint8_t frame[64];
+  const size_t n = v2::BuildConfigFrame(frame, v2::kNoBoard, host.sequence++,
+                                        host.epoch, 0, CONFIG_TOPIC_PWM, 0,
+                                        CONFIG_TOPIC_PORT, 3);
+  frame[v2::kHeaderBytes] ^= 0x5a;
+  const size_t damagedMark = sim.Mark();
+  sim.Write(frame, n);
+  const std::string damaged = sim.WaitFor(
+      [](const std::string& l) {
+        return Value(l, "ev") == "frame" && Value(l, "type") == "config";
+      },
+      1000, damagedMark);
+  CHECK(Value(damaged, "crc") == "false");
+  CHECK(Value(damaged, "collision") == "false");
+
+  host.coils = {7};
+  host.Start();
+  uint8_t coils[8] = {0x01}, lamps[32] = {0};
+  const uint8_t gi[v2::kGiStrings] = {0};
+  const size_t outMark = sim.Mark();
+  const size_t size = v2::BuildOutputStateFrame(
+      frame, 0, host.sequence++, host.epoch, host.cfg, coils, lamps, gi);
+  sim.Write(frame, size);
+  const std::string output = sim.WaitFor(
+      [](const std::string& l) {
+        return Value(l, "ev") == "frame" && Value(l, "type") == "output";
+      },
+      1000, outMark);
+  CHECK(Value(output, "crc") == "true");
+  CHECK(Value(output, "info").find("coils 0;") == 0);
+  CHECK(Value(output, "next") == "0");
+}
+
 void TestSwitchReachesHost() {
   Simulator sim("0:IO_16_8_1");
   REQUIRE(sim.ok());
@@ -1037,6 +1107,7 @@ int main(int argc, char** argv) {
   const Test tests[] = {
       {"config is acknowledged, a bad pin refused", TestConfigIsAcknowledged},
       {"a damaged frame is the bus, not a refusal", TestDamagedFrameIsNotARefusal},
+      {"every frame on the wire, decoded", TestFramesOnTheWire},
       {"a switch reaches the host", TestSwitchReachesHost},
       {"debounce swallows a glitch", TestDebounceSwallowsAGlitch},
       {"maxPulseTime ends a held coil", TestMaxPulseTimeEndsAHeldCoil},

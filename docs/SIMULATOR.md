@@ -240,6 +240,7 @@ To the simulator:
 | `{"cmd":"diodes","board":1,"on":false}` | the board's switch matrix without diodes |
 | `{"cmd":"reset","board":2}` | the board's RUN pin |
 | `{"cmd":"power","board":2,"on":false}` | switch a board off or on |
+| `{"cmd":"frames","on":true}` | also receive every frame on the wire (`frame` events, below); `false` ends it |
 | `{"cmd":"quit"}` | end the simulator and its boards |
 
 A switch is routed to the board that was told about it. A switch no board
@@ -262,7 +263,33 @@ simulator saw them, to link a switch to the outputs that followed), `t`
 | `lamp` | a lamp of an `Out_8x10` lamp matrix, `number` and `on` |
 | `bus` | once a second: `hostBytesPerSec`, `boardBytesPerSec`, `wireLoad`, `outputFramesPerSec`, `chainUs`, `chainUsMax`, `collisions` |
 | `host` | the host connected to the bus or left it |
+| `frame` | only after `{"cmd":"frames","on":true}`: a frame crossed the wire, see below |
 | `finding` | see below |
+
+Frames on the wire, as a logic analyser's RS485 decoder shows them. The
+simulator cuts what each sender put on the wire into frames by
+`PPUCProtocolV2.h`'s framing. Output and switch frames are as long as the
+host's last setup frame says, as on the boards. Each `frame` event has:
+
+- `board`: the sender; absent for the host.
+- `start`: when its first byte started on the wire, in seconds like `t`.
+- `us`: how long it took on the wire, 40 µs a byte at 250000 baud.
+- `len` and `hex`: its bytes.
+- `type`: `output`, `switches`, `noChange`, `heartbeat`, `error`, `setup`,
+  `mapping`, `reset`, `config`, `configAck`, `restart`, `trigger`,
+  `refresh` or `admin`.
+  - `collision`: a chunk garbled by two senders at once. Nobody can frame it.
+  - `noise`: bytes that are no frame, or a frame cut short by a pause.
+- `crc`: whether its CRC is right; `collision` true for a garbled chunk.
+- For a whole frame, its header: `next` (the board the switch token goes to,
+  -1 for none), `fseq` (its sequence number), `epoch` and `flags`.
+- `info`, when the CRC is right: what it says in a few words, such as the set
+  coil and lamp bits and GI levels of an output frame (bit positions, not
+  device numbers: the mapping frames say which number a bit is), the closed
+  switch bits of a switch frame, a config tuple or an admin command.
+
+About 1500 frames a second at the 4 ms cadence with a few boards: ask for them
+only when they are shown.
 
 Findings the simulator can see by itself:
 
@@ -315,8 +342,9 @@ finds `ppuc-scoreboard-preview`.
 
 - **io-boards** (`sim/tests/sim_tests.cpp`, in CI after the `IO_16_8_1`
   build): a small host written against `PPUCProtocolV2.h` drives simulated
-  boards. No libppuc, no ROM. It checks the config acks and a refused pin, a
-  switch reaching the host, debounce swallowing a glitch, `maxPulseTime`
+  boards. No libppuc, no ROM. It checks the config acks and a refused pin,
+  the decoded frames on the wire (a config frame, its ack, a damaged frame,
+  an output frame), a switch reaching the host, debounce swallowing a glitch, `maxPulseTime`
   ending a held coil, `minPulseTime` outlasting a short request, a sling's
   kick and cool-down, the watchdog, a reset frame rebooting a board, two
   boards sharing the switch chain at 250 output frames a second; and the

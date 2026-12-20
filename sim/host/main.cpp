@@ -38,14 +38,18 @@
 #include <string>
 #include <vector>
 
+#include "PPUCProtocolV2.h"
+
 namespace {
+
+namespace v2 = ppuc::v2;
 
 // One byte on the wire: start bit, 8 data bits, stop bit at 250000 baud
 // (ppuc::v2::kBaudRate).
 constexpr uint64_t kByteUs = 40;
 constexpr int kHost = -1;
-constexpr uint8_t kSyncByte = 0xA5;
-constexpr uint8_t kFrameOutputState = 0x01;
+constexpr uint8_t kSyncByte = v2::kSyncByte;
+constexpr uint8_t kFrameOutputState = v2::kFrameOutputState;
 
 const auto g_start = std::chrono::steady_clock::now();
 
@@ -222,6 +226,8 @@ struct Client {
   int fd;
   std::string pending;
   bool subscribed = false;
+  // Asked for every frame on the wire ({"cmd":"frames","on":true}).
+  bool frames = false;
 };
 
 std::vector<Board> g_boards;
@@ -257,6 +263,26 @@ std::string Stamp(const std::string& line, int address) {
 
 void Event(const std::string& json, int address = -1) {
   Broadcast(Stamp(json, address));
+}
+
+// To the clients that asked for frames only: they are many.
+bool WantFrames() {
+  for (const auto& c : g_clients)
+    if (c.subscribed && c.frames) return true;
+  return false;
+}
+
+void BroadcastFrame(const std::string& json, int address) {
+  const std::string out = Stamp(json, address) + "\n";
+  for (auto it = g_clients.begin(); it != g_clients.end();) {
+    if (it->subscribed && it->frames &&
+        !WriteAll(it->fd, out.data(), out.size())) {
+      close(it->fd);
+      it = g_clients.erase(it);
+    } else {
+      ++it;
+    }
+  }
 }
 
 void SendToBoard(Board& board, const std::string& line) {
@@ -384,6 +410,7 @@ int g_hostFd = -1;
 struct Chunk {
   int sender;  // kHost or a board index
   std::vector<uint8_t> bytes;
+  uint64_t startUs = 0;
   uint64_t endUs = 0;
   bool garbled = false;
 };
@@ -424,11 +451,306 @@ bool IsOutputFrame(const std::vector<uint8_t>& bytes) {
          (bytes[1] & 0x0F) == kFrameOutputState;
 }
 
+// --- Frames on the wire
+// -----------------------------------------------------------------
+// Every frame a sender put on the wire, cut by PPUCProtocolV2.h's framing and
+// decoded, for the clients that asked ({"cmd":"frames","on":true}): what a
+// logic analyser's RS485 decoder shows. A chunk that collided is one record,
+// as the receivers could not frame it either.
+
+// Frame lengths follow the runtime configuration the host's setup frame
+// announced, as on the boards (EventDispatcher::getV2PayloadBytes).
+v2::RuntimeConfig g_wireConfig;
+
+struct Pending {
+  std::vector<uint8_t> bytes;
+  std::vector<uint64_t> us;  // when each byte started on the wire
+};
+std::map<int, Pending> g_pending;  // by sender
+
+// A pause this long ends what a sender had started: the rest never came.
+constexpr uint64_t kFrameGapUs = 10 * kByteUs;
+
+const char* FrameTypeName(uint8_t type) {
+  switch (type) {
+    case v2::kFrameOutputState:
+      return "output";
+    case v2::kFrameSwitchState:
+      return "switches";
+    case v2::kFrameHeartbeat:
+      return "heartbeat";
+    case v2::kFrameError:
+      return "error";
+    case v2::kFrameSetup:
+      return "setup";
+    case v2::kFrameMapping:
+      return "mapping";
+    case v2::kFrameReset:
+      return "reset";
+    case v2::kFrameConfig:
+      return "config";
+    case v2::kFrameSwitchNoChange:
+      return "noChange";
+    case v2::kFrameConfigAck:
+      return "configAck";
+    case v2::kFrameRestart:
+      return "restart";
+    case v2::kFrameTrigger:
+      return "trigger";
+    case v2::kFrameSwitchRefresh:
+      return "refresh";
+    case v2::kFrameAdmin:
+      return "admin";
+    default:
+      return nullptr;
+  }
+}
+
+// The payload's length, or -1 for a type the protocol does not have.
+int PayloadBytes(uint8_t type) {
+  switch (type) {
+    case v2::kFrameSetup:
+      return (int)v2::kSetupPayloadBytes;
+    case v2::kFrameMapping:
+      return (int)v2::kMappingPayloadBytes;
+    case v2::kFrameConfig:
+      return (int)v2::kConfigPayloadBytes;
+    case v2::kFrameConfigAck:
+      return (int)v2::kConfigAckPayloadBytes;
+    case v2::kFrameOutputState:
+      return (int)v2::OutputPayloadBytes(g_wireConfig);
+    case v2::kFrameSwitchState:
+      return (int)v2::SwitchPayloadBytes(g_wireConfig);
+    case v2::kFrameSwitchNoChange:
+      return (int)v2::SwitchNoChangePayloadBytes();
+    case v2::kFrameTrigger:
+      return (int)v2::kTriggerPayloadBytes;
+    case v2::kFrameAdmin:
+      return (int)v2::kAdminPayloadBytes;
+    case v2::kFrameSwitchRefresh:
+    case v2::kFrameHeartbeat:
+    case v2::kFrameError:
+    case v2::kFrameReset:
+    case v2::kFrameRestart:
+      return 0;
+    default:
+      return -1;
+  }
+}
+
+const char* AdminName(uint8_t command) {
+  switch (command) {
+    case v2::kAdminVersionQuery:
+      return "version query";
+    case v2::kAdminVersionReport:
+      return "version report";
+    case v2::kAdminUpdateBegin:
+      return "update begin";
+    case v2::kAdminUpdateBeginAck:
+      return "update begin ack";
+    case v2::kAdminUpdateChunk:
+      return "update chunk";
+    case v2::kAdminUpdateChunkAck:
+      return "update chunk ack";
+    case v2::kAdminUpdateCommit:
+      return "update commit";
+    case v2::kAdminUpdateResult:
+      return "update result";
+    case v2::kAdminStatsQuery:
+      return "stats query";
+    case v2::kAdminStatsReport:
+      return "stats report";
+    case v2::kAdminDiagnosticsQuery:
+      return "diagnostics query";
+    case v2::kAdminDiagnosticsReport:
+      return "diagnostics report";
+    case v2::kAdminGiProgram:
+      return "GI program";
+    case v2::kAdminLampColor:
+      return "lamp color";
+    default:
+      return "admin";
+  }
+}
+
+// The numbers of the set bits, "-" for none.
+std::string BitList(const uint8_t* bitmap, size_t bytes) {
+  std::string out;
+  for (size_t i = 0; i < bytes * 8; i++) {
+    if (bitmap[i / 8] & (1u << (i % 8))) {
+      if (!out.empty()) out += ",";
+      out += std::to_string(i);
+    }
+  }
+  return out.empty() ? "-" : out;
+}
+
+// What a frame says, in a few words.
+std::string FrameInfo(const uint8_t* f, size_t size) {
+  const uint8_t type = f[1] & 0x0F;
+  const uint8_t* p = f + v2::kHeaderBytes;
+  const size_t payload = size - v2::kHeaderBytes - v2::kCrcBytes;
+  switch (type) {
+    case v2::kFrameOutputState: {
+      const size_t coils = v2::BitsToBytes(g_wireConfig.coilBits);
+      const size_t lamps = v2::BitsToBytes(g_wireConfig.lampBits);
+      if (payload < coils + lamps + v2::kGiBytes) return "";
+      std::string gi;
+      for (uint8_t i = 0; i < v2::kGiStrings; i++) {
+        const uint8_t byte = p[coils + lamps + i / 2];
+        gi += (i ? "/" : "") +
+              std::to_string((i & 1) ? (byte & 0x0F) : (byte >> 4));
+      }
+      return "coils " + BitList(p, coils) + "; lamps " +
+             BitList(p + coils, lamps) + "; GI " + gi;
+    }
+    case v2::kFrameSwitchState:
+      return Format(
+          "closed %s; status %02x",
+          BitList(p + v2::kSwitchStatusBytes, payload - v2::kSwitchStatusBytes)
+              .c_str(),
+          p[2]);
+    case v2::kFrameSwitchNoChange:
+      return Format("status %02x", p[2]);
+    case v2::kFrameSetup:
+      return Format("coils %u, lamps %u, switches %u", v2::ReadU16(p),
+                    v2::ReadU16(p + 2), v2::ReadU16(p + 4));
+    case v2::kFrameMapping:
+      return Format("domain %u, index %u, number %u", p[0], v2::ReadU16(p + 2),
+                    v2::ReadU16(p + 4));
+    case v2::kFrameConfig:
+      return Format("board %u, topic %u, index %u, key %u, value %u", p[0],
+                    p[1], p[2], p[3], v2::ReadU32(p + 4));
+    case v2::kFrameConfigAck:
+      return Format("board %u, topic %u, index %u, key %u, %s", p[0], p[1],
+                    p[2], p[3],
+                    p[4] == v2::kConfigAckAccepted ? "accepted" : "rejected");
+    case v2::kFrameTrigger:
+      return Format("source %u, number %u, value %u", p[0], (p[1] << 8) | p[2],
+                    p[3]);
+    case v2::kFrameAdmin:
+      return Format("%s, board %u", AdminName(p[0]), p[1]);
+    default:
+      return "";
+  }
+}
+
+std::string Hex(const uint8_t* data, size_t size) {
+  std::string out;
+  for (size_t i = 0; i < size; i++) out += Format("%02x", data[i]);
+  return out;
+}
+
+void EmitFrame(int sender, const uint8_t* f, size_t size, uint64_t startUs,
+               bool collision, bool partial) {
+  const int address = sender == kHost ? -1 : g_boards[sender].spec.address;
+  const char* name =
+      size >= 2 && f[0] == kSyncByte ? FrameTypeName(f[1] & 0x0F) : nullptr;
+  const bool whole = name && !collision && !partial &&
+                     size >= v2::kHeaderBytes + v2::kCrcBytes;
+  const bool crc = whole && v2::VerifyCrc(f, size);
+  std::string json = Format(
+      "{\"ev\":\"frame\",\"start\":%.6f,\"us\":%llu,\"len\":%zu,\"type\":\"%"
+      "s\","
+      "\"crc\":%s,\"collision\":%s",
+      startUs / 1e6, (unsigned long long)(size * kByteUs), size,
+      collision          ? "collision"
+      : partial || !name ? "noise"
+                         : name,
+      crc ? "true" : "false", collision ? "true" : "false");
+  if (whole) {
+    json += Format(",\"next\":%d,\"fseq\":%u,\"epoch\":%u,\"flags\":%u",
+                   f[2] == v2::kNoBoard ? -1 : f[2], f[3], f[4], f[1] & 0xF0);
+    if (crc) {
+      std::string info = FrameInfo(f, size);
+      if (!info.empty()) json += ",\"info\":\"" + info + "\"";
+    }
+  }
+  json += ",\"hex\":\"" + Hex(f, size) + "\"}";
+  BroadcastFrame(json, address);
+}
+
+// The host's frames that change how long the next ones are.
+void FollowConfiguration(int sender, const uint8_t* f, size_t size) {
+  if (sender != kHost || !v2::VerifyCrc(f, size)) return;
+  const uint8_t type = f[1] & 0x0F;
+  if (type == v2::kFrameSetup) {
+    v2::RuntimeConfig cfg;
+    cfg.coilBits = v2::ReadU16(f + v2::kHeaderBytes);
+    cfg.lampBits = v2::ReadU16(f + v2::kHeaderBytes + 2);
+    cfg.switchBits = v2::ReadU16(f + v2::kHeaderBytes + 4);
+    if (v2::IsValidRuntimeConfig(cfg)) g_wireConfig = cfg;
+  } else if (type == v2::kFrameReset || type == v2::kFrameRestart) {
+    g_wireConfig = v2::RuntimeConfig();
+  }
+}
+
+// Cuts what a sender has put on the wire into frames.
+void CutFrames(int sender, bool flush, bool emit) {
+  Pending& p = g_pending[sender];
+  for (;;) {
+    size_t skip = 0;
+    while (skip < p.bytes.size() && p.bytes[skip] != kSyncByte) skip++;
+    if (skip > 0) {
+      if (emit) EmitFrame(sender, p.bytes.data(), skip, p.us[0], false, true);
+      p.bytes.erase(p.bytes.begin(), p.bytes.begin() + skip);
+      p.us.erase(p.us.begin(), p.us.begin() + skip);
+    }
+    if (p.bytes.empty()) return;
+    const int payload =
+        p.bytes.size() >= 2 ? PayloadBytes(p.bytes[1] & 0x0F) : 0;
+    if (payload < 0) {
+      // Not a frame's start: the sync byte was data.
+      if (emit) EmitFrame(sender, p.bytes.data(), 1, p.us[0], false, true);
+      p.bytes.erase(p.bytes.begin());
+      p.us.erase(p.us.begin());
+      continue;
+    }
+    const size_t total = v2::kHeaderBytes + payload + v2::kCrcBytes;
+    if (p.bytes.size() < 2 || p.bytes.size() < total) {
+      if (flush) {
+        if (emit)
+          EmitFrame(sender, p.bytes.data(), p.bytes.size(), p.us[0], false,
+                    true);
+        p.bytes.clear();
+        p.us.clear();
+      }
+      return;
+    }
+    FollowConfiguration(sender, p.bytes.data(), total);
+    if (emit) EmitFrame(sender, p.bytes.data(), total, p.us[0], false, false);
+    p.bytes.erase(p.bytes.begin(), p.bytes.begin() + total);
+    p.us.erase(p.us.begin(), p.us.begin() + total);
+  }
+}
+
+// A chunk crossed the wire.
+void FramesHeard(const Chunk& chunk) {
+  const bool emit = WantFrames();
+  Pending& p = g_pending[chunk.sender];
+  if (!p.bytes.empty() && chunk.startUs > p.us.back() + kByteUs + kFrameGapUs)
+    CutFrames(chunk.sender, true, emit);
+  if (chunk.garbled) {
+    // Nobody could frame it.
+    CutFrames(chunk.sender, true, emit);
+    if (emit)
+      EmitFrame(chunk.sender, chunk.bytes.data(), chunk.bytes.size(),
+                chunk.startUs, true, false);
+    return;
+  }
+  for (size_t i = 0; i < chunk.bytes.size(); i++) {
+    p.bytes.push_back(chunk.bytes[i]);
+    p.us.push_back(chunk.startUs + (g_pacing ? i * kByteUs : 0));
+  }
+  CutFrames(chunk.sender, false, emit);
+}
+
 // Everyone but the sender hears it.
 void Deliver(Chunk& chunk, uint64_t endUs) {
   if (chunk.garbled) {
     for (auto& b : chunk.bytes) b ^= 0x5A;
   }
+  FramesHeard(chunk);
   if (chunk.sender == kHost) {
     g_stats.hostBytes += chunk.bytes.size();
     if (IsOutputFrame(chunk.bytes)) {
@@ -494,6 +816,7 @@ void RunWire() {
     g_onWire = std::move(g_waiting.front());
     g_waiting.pop_front();
     const uint64_t start = std::max(now, g_wireFreeUs);
+    g_onWire.startUs = g_pacing ? start : now;
     g_onWire.endUs = g_pacing ? start + g_onWire.bytes.size() * kByteUs : now;
     g_wireFreeUs = g_onWire.endUs;
     g_inFlight = true;
@@ -525,6 +848,9 @@ void HandleClientCommand(Client& client, const std::string& line) {
       Event(BoardStateJson(b), b.spec.address);
       SendToBoard(b, "{\"cmd\":\"snapshot\"}");
     }
+  } else if (cmd == "frames") {
+    // {"cmd":"frames","on":true}: every frame on the wire, as "frame" events.
+    client.frames = JsonValue(line, "on") != "false";
   } else if (cmd == "switch") {
     RouteSwitch(line);
   } else if (cmd == "pin") {
