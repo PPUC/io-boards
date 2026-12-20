@@ -598,6 +598,21 @@ void TestSlingKicksAndCoolsDown() {
   // FAST_SWITCH_KICK_DEFAULT_MS without a minPulseTime, capped by 40.
   CHECK(onMs >= 25);
   CHECK(onMs <= 45);
+  // The switch is reported first, the kick it causes after it (by seq): what
+  // config-tool-qt's timeline links as cause and effect.
+  long switchSeq = -1, kickSeq = -1;
+  sim.WaitFor(
+      [&](const std::string& l) {
+        if (Value(l, "ev") == "switch" && Value(l, "number") == "12" &&
+            Value(l, "closed") == "true" && switchSeq < 0)
+          switchSeq = atol(Value(l, "seq").c_str());
+        if (IsPin(l, 0, 20) && Value(l, "value") != "0" && kickSeq < 0)
+          kickSeq = atol(Value(l, "seq").c_str());
+        return false;
+      },
+      50, mark);
+  CHECK(switchSeq > 0);
+  CHECK(kickSeq > switchSeq);
 
   // A second hit inside the 100 ms cool-down does not fire.
   mark = sim.Mark();

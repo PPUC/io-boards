@@ -542,12 +542,19 @@ bool SetSwitch(uint16_t number, bool closed) {
     const auto m = g_model.matrixPositions.find(number);
     if (m != g_model.matrixPositions.end()) position = m->second;
   }
+  // Reported before the input changes, so the switch comes first in the
+  // simulator's order (seq) and what follows from it after.
   if (port >= 0) {
+    SendLine(Format("{\"ev\":\"switch\",\"number\":%u,\"closed\":%s,\"pin\":%d}",
+                    number, closed ? "true" : "false", port));
     sim::SetInputLevel((uint8_t)port,
                        kProfile.inputsActiveHigh ? closed : !closed);
     return true;
   }
   if (position >= 0) {
+    SendLine(Format(
+        "{\"ev\":\"switch\",\"number\":%u,\"closed\":%s,\"position\":%d}",
+        number, closed ? "true" : "false", position));
     sim::SetMatrixClosed((uint8_t)position, closed);
     return true;
   }
