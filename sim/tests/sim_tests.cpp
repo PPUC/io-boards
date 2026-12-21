@@ -820,7 +820,7 @@ void TestResetFrameRebootsTheBoard() {
 }
 
 // A reader of the state API that asks for every frame and reads them slower
-// than they come (a busy GUI: 40 KB/s here, the frames are ~150 KB/s) must not
+// than they come (a busy GUI; here not at all for a while) must not
 // slow the bus: it misses frame events, and is told how many, while the host
 // keeps its 4 ms cadence. Before, the simulator waited for it while it wrote a
 // frame event, and the replies came late.
@@ -834,19 +834,13 @@ void TestASlowReaderDoesNotSlowTheBus() {
   const std::string ask = "{\"cmd\":\"subscribe\"}\n{\"cmd\":\"frames\",\"on\":true}\n";
   REQUIRE(write(slow, ask.data(), ask.size()) == (ssize_t)ask.size());
   const size_t mark = sim.Mark();
-  std::atomic<bool> reading{true};
-  std::thread reader([&] {
-    char buffer[4096];
-    while (reading) {
-      (void)!read(slow, buffer, sizeof(buffer));
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-  });
-  // Far more frame events than the reader's 256 KiB allowance.
-  const int replies = host.Run(4000);
-  reading = false;
-  reader.join();
-  CHECK(replies > 900);
+  // It reads nothing while the bus runs: the frame events pile up in the
+  // socket and then in the simulator. How much the socket takes is the
+  // kernel's (on Linux more than on macOS, and reading a little only adds to
+  // it); 8 s of frame events, at least 75 KB/s, are more than it and the
+  // simulator's 256 KiB allowance together on either.
+  const int replies = host.Run(8000);
+  CHECK(replies > 1800);
   std::string last;
   sim.WaitFor(
       [&](const std::string& l) {
