@@ -696,8 +696,7 @@ void EffectsController::update() {
   resumeSuspendedEffects();
 
   if (millis() - ws2812UpdateInterval > UPDATE_INTERVAL_WS2812FX_EFFECTS) {
-    // Updating the LEDs too fast leads to undefined behavior. Just update
-    // effects every 3ms.
+    // Draw the LEDs every 3 ms at most.
     ws2812UpdateInterval = millis();
 
     for (int i = 0; i < PPUC_MAX_WS2812FX_DEVICES; i++) {
@@ -708,11 +707,29 @@ void EffectsController::update() {
           ((CombinedGiAndLightMatrixWS2812FXDevice *)ws2812FXDevices[i])
               ->updateAfterGlow();
         }
-        if (!ws2812FXsegments[i] ||
-            !(ws2812FXDevices[i]->getWS2812FX()->service())) {
-          ws2812FXDevices[i]->show();
-        }
+        ws2812FXshowDue[i] = true;
       }
+    }
+  }
+
+  for (int i = 0; i < PPUC_MAX_WS2812FX_DEVICES; i++) {
+    // With DMA, show() returns while the frame is still on the wire: 30 us a
+    // LED (40 for RGBW), 6 ms for 200 LEDs, longer than the 3 ms above. The
+    // next show() waited in canShow() until the frame and the latch were
+    // done, and core 1 did nothing else meanwhile: no events, no effects.
+    // So the frame waits here instead, and goes out on the first pass after
+    // the strip is free.
+    if (!ws2812FXstates[i] || !ws2812FXshowDue[i] ||
+        !ws2812FXDevices[i]->getWS2812FX()->canShow()) {
+      continue;
+    }
+    ws2812FXshowDue[i] = false;
+    if (ws2812FXsegments[i] && ws2812FXDevices[i]->getWS2812FX()->service()) {
+      // service() sent the strip with our pixels in it; sending them again
+      // would only cost another frame on the wire.
+      ws2812FXDevices[i]->shown();
+    } else {
+      ws2812FXDevices[i]->show();
     }
   }
 }

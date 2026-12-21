@@ -53,6 +53,8 @@ class WS2812FXDevice : public EffectDevice {
   bool hasAfterGlowSupport() { return afterGlowSupport; };
 
   void show();
+  // WS2812FX::service() just sent the whole strip, our pixels included.
+  void shown() { needsShow = false; }
 
  protected:
   WS2812FX* ws2812FX;
