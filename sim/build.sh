@@ -14,8 +14,12 @@ for t in $types; do envs="$envs -e sim_$t"; done
 # shellcheck disable=SC2086
 pio run $envs
 build="${PLATFORMIO_BUILD_DIR:-.pio/build}"
-cp "$build/sim/program" "$out/ppuc-io-sim"
+# PlatformIO names a native program program.exe on Windows (MSYS2), and the
+# simulator looks for its boards with .exe there.
+exe=""
+if [ -f "$build/sim/program.exe" ]; then exe=".exe"; fi
+cp "$build/sim/program$exe" "$out/ppuc-io-sim$exe"
 for t in $types; do
-  cp "$build/sim_$t/program" "$out/ppuc-io-sim-board-$t"
+  cp "$build/sim_$t/program$exe" "$out/ppuc-io-sim-board-$t$exe"
 done
 echo "Simulator in $out"

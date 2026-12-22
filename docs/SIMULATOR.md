@@ -1,6 +1,6 @@
 # IO Board Simulator
 
-The firmware in `src/`, built for macOS and Linux, one process per board,
+The firmware in `src/`, built for macOS, Linux and Windows, one process per board,
 with a simulated RS485 bus between the boards and the host. libppuc and
 ppuc-pinmame talk to it as to real boards, through a serial port named
 `sim:<socket>`.
@@ -173,6 +173,35 @@ Nothing outlives the one who started it:
   pairs are close-on-exec: a board used to inherit the earlier boards' ends,
   kept them open, and no board ever saw EOF. A board also checks its parent
   every 100 ms.
+
+### Windows
+
+`sim/common/SimPlatform.h` holds what differs; the bus, the boards and the
+state API are the same code. On Windows (built with MSYS2's UCRT64 GCC, the
+programs end in `.exe`):
+
+- the bus and the state API listen on AF_UNIX sockets, which Windows has
+  since Windows 10 1803, so `sim:<path>` names the same thing everywhere.
+  The default socket is `ppuc-io-sim.sock` in the temp folder.
+- a board's socket pairs are two TCP sockets on 127.0.0.1 with Nagle off:
+  Windows' AF_UNIX has no `socketpair`.
+- a board is started with `CreateProcess` and inherits exactly its two
+  sockets (a handle list), whose values it gets as `--bus-fd` and
+  `--ctl-fd`.
+- the boards run in a job object that ends them when `ppuc-io-sim` ends,
+  however it ends. The parent is watched through its process handle.
+- the timer resolution is raised to 1 ms: at Windows' default 15.6 ms every
+  short wait of the paced bus and of a board's 1 ms tick came a frame late.
+- the programs link the GCC runtime statically: ppuc ships them in `sim/`,
+  below its own DLLs.
+
+The board programs call the system only through `sim/board/SimBoardIo.cpp`,
+because `windows.h` and `Arduino.h` define `INPUT`, `OUTPUT` and `boolean`
+differently.
+
+The tests in `sim/tests/` still need POSIX (fork, pipes). On Windows the
+simulator is built and cross-checked, not yet run by CI; pacing there is
+coarser than on macOS and Linux, since waits are a millisecond at best.
 - `sim_tests` checks both: an orphaned simulator ends with its boards, and
   boards end when their bus process is killed.
 

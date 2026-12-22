@@ -15,14 +15,12 @@
 // is under test.
 
 #include <errno.h>
-#include <fcntl.h>
 #include <signal.h>
+
+#include "SimPlatform.h"
+#ifndef _WIN32
 #include <sys/select.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <sys/wait.h>
-#include <unistd.h>
+#endif
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
@@ -39,6 +37,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "PPUCProtocolV2.h"
@@ -46,6 +45,8 @@
 namespace {
 
 namespace v2 = ppuc::v2;
+using simplat::kNoSocket;
+using simplat::Socket;
 
 // One byte on the wire: start bit, 8 data bits, stop bit at 250000 baud
 // (ppuc::v2::kBaudRate).
@@ -109,32 +110,28 @@ std::set<int> NumberList(const std::string& csv) {
 // Not handed to the board processes: a board inheriting another board's end of
 // its socket pair, or the listening sockets, kept them open after this process
 // was gone, so no board saw EOF and none exited.
-void CloseOnExec(int fd) {
-  if (fd >= 0) fcntl(fd, F_SETFD, fcntl(fd, F_GETFD) | FD_CLOEXEC);
-}
+void CloseOnExec(Socket fd) { simplat::CloseOnExec(fd); }
 
-void SetNonBlocking(int fd) {
-  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
-}
+void SetNonBlocking(Socket fd) { simplat::SetNonBlocking(fd); }
 
 // Writes all of it to a non-blocking descriptor, waiting briefly when its
 // buffer is full. Returns false when the other end is gone.
-bool WriteAll(int fd, const void* data, size_t size) {
+bool WriteAll(Socket fd, const void* data, size_t size) {
   const char* p = static_cast<const char*>(data);
   int spins = 0;
   while (size > 0) {
-    const ssize_t n = write(fd, p, size);
+    const long n = simplat::Write(fd, p, size);
     if (n > 0) {
       p += n;
       size -= (size_t)n;
       continue;
     }
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+    if (n < 0 && simplat::WouldBlock()) {
       if (++spins > 2000) return false;
-      usleep(100);
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
       continue;
     }
-    if (n < 0 && errno == EINTR) continue;
+    if (n < 0 && simplat::Interrupted()) continue;
     return false;
   }
   return true;
@@ -215,9 +212,9 @@ std::vector<BoardSpec> ReadBoards(const std::string& path) {
 struct Board {
   BoardSpec spec;
   std::string binary;
-  pid_t pid = -1;
-  int busFd = -1;
-  int ctlFd = -1;
+  simplat::Process process;
+  Socket busFd = kNoSocket;
+  Socket ctlFd = kNoSocket;
   std::string ctlPending;
   // "running", "off" (power), "absent" (never started), "crashed"
   std::string state = "absent";
@@ -233,7 +230,7 @@ struct Board {
 };
 
 struct Client {
-  int fd;
+  Socket fd;
   std::string pending;
   bool subscribed = false;
   // Asked for every frame on the wire ({"cmd":"frames","on":true}).
@@ -258,20 +255,20 @@ bool g_pacing = true;
 // Whoever started the simulator: when it is gone (a test that crashed, a tool
 // that was killed) the simulator ends with it rather than spin for nobody.
 // --stay keeps it running.
-pid_t g_parent = 0;
+simplat::ParentWatch* g_parent = nullptr;
 bool g_stay = false;
 bool g_verbose = false;
 
 // Writes what the client can take now, never waiting. False when it is gone.
 bool Flush(Client& c) {
   while (!c.out.empty()) {
-    const ssize_t n = write(c.fd, c.out.data(), c.out.size());
+    const long n = simplat::Write(c.fd, c.out.data(), c.out.size());
     if (n > 0) {
       c.out.erase(0, (size_t)n);
       continue;
     }
-    if (n < 0 && errno == EINTR) continue;
-    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return true;
+    if (n < 0 && simplat::Interrupted()) continue;
+    if (n < 0 && simplat::WouldBlock()) return true;
     return false;
   }
   return true;
@@ -287,7 +284,7 @@ void Queue(Client& c, const std::string& text) {
 void ReapClients() {
   for (auto it = g_clients.begin(); it != g_clients.end();) {
     if (it->gone) {
-      close(it->fd);
+      simplat::Close(it->fd);
       it = g_clients.erase(it);
     } else {
       ++it;
@@ -351,25 +348,32 @@ void BroadcastFrame(const std::string& json, int address) {
 }
 
 void SendToBoard(Board& board, const std::string& line) {
-  if (board.state != "running" || board.ctlFd < 0) return;
+  if (board.state != "running" || board.ctlFd == kNoSocket) return;
   const std::string out = line + "\n";
   WriteAll(board.ctlFd, out.data(), out.size());
 }
 
 bool StartBoard(Board& board) {
-  int bus[2], ctl[2];
-  if (socketpair(AF_UNIX, SOCK_STREAM, 0, bus) != 0 ||
-      socketpair(AF_UNIX, SOCK_STREAM, 0, ctl) != 0) {
-    perror("socketpair");
+  Socket bus[2], ctl[2];
+  if (!simplat::SocketPair(bus)) {
+    fprintf(stderr, "ppuc-io-sim: socket pair: %s\n",
+            simplat::LastError().c_str());
+    return false;
+  }
+  if (!simplat::SocketPair(ctl)) {
+    fprintf(stderr, "ppuc-io-sim: socket pair: %s\n",
+            simplat::LastError().c_str());
+    simplat::Close(bus[0]);
+    simplat::Close(bus[1]);
     return false;
   }
   std::vector<std::string> args = {board.binary,
                                    "--address",
                                    std::to_string(board.spec.address),
                                    "--bus-fd",
-                                   std::to_string(bus[1]),
+                                   simplat::ToArg(bus[1]),
                                    "--ctl-fd",
-                                   std::to_string(ctl[1])};
+                                   simplat::ToArg(ctl[1])};
   if (board.pioMode) args.push_back("--pio");
   if (!board.diodes) args.push_back("--no-diodes");
   if (board.rebooting) {
@@ -378,27 +382,18 @@ bool StartBoard(Board& board) {
   } else if (board.runReset) {
     args.push_back("--run-reset");
   }
-  const pid_t pid = fork();
-  if (pid < 0) {
-    perror("fork");
-    return false;
-  }
-  if (pid == 0) {
-    close(bus[0]);
-    close(ctl[0]);
-    std::vector<char*> argv;
-    for (auto& a : args) argv.push_back(const_cast<char*>(a.c_str()));
-    argv.push_back(nullptr);
-    execv(board.binary.c_str(), argv.data());
-    fprintf(stderr, "ppuc-io-sim: cannot start %s: %s\n", board.binary.c_str(),
-            strerror(errno));
-    _exit(127);
-  }
-  close(bus[1]);
-  close(ctl[1]);
+  // Our ends are not the board's to keep: see CloseOnExec.
   CloseOnExec(bus[0]);
   CloseOnExec(ctl[0]);
-  board.pid = pid;
+  std::string error;
+  if (!simplat::Spawn(args, {bus[1], ctl[1]}, &board.process, &error)) {
+    fprintf(stderr, "ppuc-io-sim: cannot start %s: %s\n", board.binary.c_str(),
+            error.c_str());
+    for (Socket s : {bus[0], bus[1], ctl[0], ctl[1]}) simplat::Close(s);
+    return false;
+  }
+  simplat::Close(bus[1]);
+  simplat::Close(ctl[1]);
   board.busFd = bus[0];
   board.ctlFd = ctl[0];
   SetNonBlocking(board.busFd);
@@ -415,14 +410,11 @@ bool StartBoard(Board& board) {
 }
 
 void CloseBoard(Board& board) {
-  if (board.busFd >= 0) close(board.busFd);
-  if (board.ctlFd >= 0) close(board.ctlFd);
-  board.busFd = board.ctlFd = -1;
-  if (board.pid > 0) {
-    kill(board.pid, SIGKILL);
-    waitpid(board.pid, nullptr, 0);
-  }
-  board.pid = -1;
+  simplat::Close(board.busFd);
+  simplat::Close(board.ctlFd);
+  board.busFd = board.ctlFd = kNoSocket;
+  simplat::Kill(board.process);
+  simplat::Reap(&board.process);
 }
 
 std::string BoardStateJson(const Board& b) {
@@ -435,12 +427,10 @@ std::string BoardStateJson(const Board& b) {
 // The board process ended. A reboot it announced is started again at once,
 // like the chip; anything else is a crash of the simulated firmware.
 void BoardEnded(Board& board) {
-  int status = 0;
-  if (board.pid > 0) waitpid(board.pid, &status, 0);
-  board.pid = -1;
-  if (board.busFd >= 0) close(board.busFd);
-  if (board.ctlFd >= 0) close(board.ctlFd);
-  board.busFd = board.ctlFd = -1;
+  const int status = simplat::Reap(&board.process);
+  simplat::Close(board.busFd);
+  simplat::Close(board.ctlFd);
+  board.busFd = board.ctlFd = kNoSocket;
   if (board.powerOff) {
     board.state = "off";
   } else if (board.rebooting) {
@@ -472,7 +462,7 @@ Board* BoardAt(int address) {
 // break frames the real bus delivers whole. Throughput, cadence and the
 // switch chain's timing are the same either way.
 
-int g_hostFd = -1;
+Socket g_hostFd = kNoSocket;
 
 struct Chunk {
   int sender;  // kHost or a board index
@@ -894,13 +884,13 @@ void Deliver(Chunk& chunk, uint64_t endUs) {
   }
   for (size_t i = 0; i < g_boards.size(); i++) {
     Board& b = g_boards[i];
-    if ((int)i == chunk.sender || b.busFd < 0) continue;
+    if ((int)i == chunk.sender || b.busFd == kNoSocket) continue;
     WriteAll(b.busFd, chunk.bytes.data(), chunk.bytes.size());
   }
-  if (chunk.sender != kHost && g_hostFd >= 0) {
+  if (chunk.sender != kHost && g_hostFd != kNoSocket) {
     if (!WriteAll(g_hostFd, chunk.bytes.data(), chunk.bytes.size())) {
-      close(g_hostFd);
-      g_hostFd = -1;
+      simplat::Close(g_hostFd);
+      g_hostFd = kNoSocket;
     }
   }
 }
@@ -1038,19 +1028,12 @@ void HandleBoardLine(Board& board, const std::string& line) {
   Broadcast(Stamp(line, board.spec.address));
 }
 
-int Listen(const std::string& path) {
-  unlink(path.c_str());
-  const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-  sockaddr_un addr = {};
-  addr.sun_family = AF_UNIX;
-  if (path.size() >= sizeof(addr.sun_path)) {
-    fprintf(stderr, "ppuc-io-sim: socket path too long: %s\n", path.c_str());
-    exit(2);
-  }
-  strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
-  if (bind(fd, (sockaddr*)&addr, sizeof(addr)) != 0 || listen(fd, 8) != 0) {
+Socket Listen(const std::string& path) {
+  std::string error;
+  const Socket fd = simplat::ListenUnix(path, &error);
+  if (fd == kNoSocket) {
     fprintf(stderr, "ppuc-io-sim: cannot listen on %s: %s\n", path.c_str(),
-            strerror(errno));
+            error.c_str());
     exit(2);
   }
   SetNonBlocking(fd);
@@ -1058,20 +1041,13 @@ int Listen(const std::string& path) {
   return fd;
 }
 
-std::string Dirname(const std::string& path) {
-  const size_t slash = path.rfind('/');
-  return slash == std::string::npos ? "." : path.substr(0, slash);
-}
-
 std::string g_busPath;
 std::string g_statePath;
 
 void Cleanup(int) {
-  for (auto& b : g_boards) {
-    if (b.pid > 0) kill(b.pid, SIGKILL);
-  }
-  unlink(g_busPath.c_str());
-  unlink(g_statePath.c_str());
+  for (auto& b : g_boards) simplat::Kill(b.process);
+  simplat::RemovePath(g_busPath);
+  simplat::RemovePath(g_statePath);
   _exit(0);
 }
 
@@ -1080,7 +1056,8 @@ void Usage() {
       stderr,
       "usage: ppuc-io-sim --config <io-boards.yaml> [options]\n"
       "       ppuc-io-sim --boards 0:IO_16_8_1,1:Opto_16 [options]\n"
-      "  --socket <path>    bus socket (default /tmp/ppuc-io-sim.sock); "
+      "  --socket <path>    bus socket (default ppuc-io-sim.sock in the temp "
+      "folder); "
       "the state API\n"
       "                     listens on <path>.state. libppuc: serialPort "
       "sim:<path>\n"
@@ -1102,11 +1079,12 @@ void Usage() {
 int main(int argc, char** argv) {
   std::string config;
   std::string boardsArg;
-  std::string socketPath = "/tmp/ppuc-io-sim.sock";
+  simplat::Init();
+  std::string socketPath = simplat::DefaultSocketPath();
   std::set<int> absent;
   std::string pioBoards;
   std::string noDiodeBoards;
-  g_boardDir = Dirname(argv[0]);
+  g_boardDir = simplat::Dirname(argv[0]);
   for (int i = 1; i < argc; i++) {
     const std::string arg = argv[i];
     const bool hasValue = i + 1 < argc;
@@ -1153,29 +1131,32 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  signal(SIGPIPE, SIG_IGN);
   signal(SIGINT, Cleanup);
   signal(SIGTERM, Cleanup);
+#ifdef SIGHUP
   signal(SIGHUP, Cleanup);
-  g_parent = getppid();
+#endif
+  static simplat::ParentWatch parent;
+  g_parent = &parent;
 #ifdef __linux__
   if (!g_stay) {
     prctl(PR_SET_PDEATHSIG, SIGTERM);
     // The parent may have gone between fork and here.
-    if (getppid() != g_parent) Cleanup(0);
+    if (g_parent->Gone()) Cleanup(0);
   }
 #endif
 
   for (const auto& spec : specs) {
     Board b;
     b.spec = spec;
-    b.binary = g_boardDir + "/ppuc-io-sim-board-" + spec.type;
+    b.binary =
+        simplat::ExecutableName(g_boardDir + "/ppuc-io-sim-board-" + spec.type);
     if (spec.address < 0 || spec.address > 7) {
       fprintf(stderr, "ppuc-io-sim: board %d: an address is 0 to 7\n",
               spec.address);
       return 2;
     }
-    if (access(b.binary.c_str(), X_OK) != 0) {
+    if (!simplat::IsExecutable(b.binary)) {
       fprintf(stderr, "ppuc-io-sim: board %d: no simulator for type %s (%s)\n",
               spec.address, spec.type.c_str(), b.binary.c_str());
       return 2;
@@ -1185,8 +1166,8 @@ int main(int argc, char** argv) {
 
   g_busPath = socketPath;
   g_statePath = socketPath + ".state";
-  const int busListen = Listen(g_busPath);
-  const int stateListen = Listen(g_statePath);
+  const Socket busListen = Listen(g_busPath);
+  const Socket stateListen = Listen(g_statePath);
 
   const std::set<int> pioSet = NumberList(pioBoards);
   const std::set<int> noDiodeSet = NumberList(noDiodeBoards);
@@ -1209,11 +1190,12 @@ int main(int argc, char** argv) {
     fd_set writeSet;
     FD_ZERO(&readSet);
     FD_ZERO(&writeSet);
+    // Ignored on Windows, where fd_set is a list rather than a bitmap.
     int maxFd = 0;
-    auto add = [&](int fd) {
-      if (fd < 0) return;
+    auto add = [&](Socket fd) {
+      if (fd == kNoSocket) return;
       FD_SET(fd, &readSet);
-      if (fd > maxFd) maxFd = fd;
+      if ((int)fd > maxFd) maxFd = (int)fd;
     };
     add(busListen);
     add(stateListen);
@@ -1235,54 +1217,56 @@ int main(int argc, char** argv) {
       timeout = {0, (int)wait};
     }
     const int ready = select(maxFd + 1, &readSet, &writeSet, nullptr, &timeout);
-    if (!g_stay && getppid() != g_parent) {
+    if (!g_stay && g_parent->Gone()) {
       fprintf(stderr, "ppuc-io-sim: the process that started it is gone\n");
       Cleanup(0);
     }
-    if (ready < 0 && errno != EINTR) {
-      perror("select");
+    if (ready < 0 && !simplat::Interrupted()) {
+      fprintf(stderr, "ppuc-io-sim: select: %s\n",
+              simplat::LastError().c_str());
       return 1;
     }
 
     if (ready > 0) {
       if (FD_ISSET(busListen, &readSet)) {
-        const int fd = accept(busListen, nullptr, nullptr);
-        CloseOnExec(fd);
-        if (fd >= 0) {
-          if (g_hostFd >= 0) close(g_hostFd);  // one host on the bus
+        const Socket fd = accept(busListen, nullptr, nullptr);
+        if (fd != kNoSocket) {
+          CloseOnExec(fd);
+          simplat::Close(g_hostFd);  // one host on the bus
           g_hostFd = fd;
           SetNonBlocking(fd);
           Event("{\"ev\":\"host\",\"connected\":true}");
         }
       }
       if (FD_ISSET(stateListen, &readSet)) {
-        const int fd = accept(stateListen, nullptr, nullptr);
-        CloseOnExec(fd);
-        if (fd >= 0) {
+        const Socket fd = accept(stateListen, nullptr, nullptr);
+        if (fd != kNoSocket) {
+          CloseOnExec(fd);
           SetNonBlocking(fd);
           g_clients.push_back({fd, "", false});
         }
       }
-      if (g_hostFd >= 0 && FD_ISSET(g_hostFd, &readSet)) {
+      if (g_hostFd != kNoSocket && FD_ISSET(g_hostFd, &readSet)) {
         uint8_t buffer[4096];
-        const ssize_t n = read(g_hostFd, buffer, sizeof(buffer));
+        const long n = simplat::Read(g_hostFd, buffer, sizeof(buffer));
         if (n > 0) {
           HostWrote(buffer, (size_t)n);
-        } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
-          close(g_hostFd);
-          g_hostFd = -1;
+        } else if (n == 0 ||
+                   (!simplat::WouldBlock() && !simplat::Interrupted())) {
+          simplat::Close(g_hostFd);
+          g_hostFd = kNoSocket;
           Event("{\"ev\":\"host\",\"connected\":false}");
         }
       }
       for (auto& b : g_boards) {
-        if (b.busFd >= 0 && FD_ISSET(b.busFd, &readSet)) {
+        if (b.busFd != kNoSocket && FD_ISSET(b.busFd, &readSet)) {
           uint8_t buffer[4096];
-          const ssize_t n = read(b.busFd, buffer, sizeof(buffer));
+          const long n = simplat::Read(b.busFd, buffer, sizeof(buffer));
           if (n > 0) Enqueue((int)(&b - &g_boards[0]), buffer, (size_t)n);
         }
-        if (b.ctlFd >= 0 && FD_ISSET(b.ctlFd, &readSet)) {
+        if (b.ctlFd != kNoSocket && FD_ISSET(b.ctlFd, &readSet)) {
           char buffer[8192];
-          const ssize_t n = read(b.ctlFd, buffer, sizeof(buffer));
+          const long n = simplat::Read(b.ctlFd, buffer, sizeof(buffer));
           if (n > 0) {
             b.ctlPending.append(buffer, (size_t)n);
             size_t eol;
@@ -1291,7 +1275,8 @@ int main(int argc, char** argv) {
               b.ctlPending.erase(0, eol + 1);
               HandleBoardLine(b, line);
             }
-          } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
+          } else if (n == 0 ||
+                     (!simplat::WouldBlock() && !simplat::Interrupted())) {
             BoardEnded(b);
           }
         }
@@ -1303,7 +1288,7 @@ int main(int argc, char** argv) {
         Client& c = g_clients[i];
         if (!FD_ISSET(c.fd, &readSet)) continue;
         char buffer[4096];
-        const ssize_t n = read(c.fd, buffer, sizeof(buffer));
+        const long n = simplat::Read(c.fd, buffer, sizeof(buffer));
         if (n > 0) {
           c.pending.append(buffer, (size_t)n);
           size_t eol;
@@ -1312,8 +1297,9 @@ int main(int argc, char** argv) {
             c.pending.erase(0, eol + 1);
             HandleClientCommand(g_clients[i], line);
           }
-        } else if (n == 0 || (errno != EAGAIN && errno != EINTR)) {
-          close(c.fd);
+        } else if (n == 0 ||
+                   (!simplat::WouldBlock() && !simplat::Interrupted())) {
+          simplat::Close(c.fd);
           g_clients.erase(g_clients.begin() + (long)i);
           i--;
         }

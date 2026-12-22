@@ -12,14 +12,11 @@
 // meaning the host gave them, and a switch can be found by its number.
 
 #include <Arduino.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
+#include <cstdlib>
 #include <map>
 #include <mutex>
 #include <string>
@@ -33,6 +30,7 @@
 #include "PPUC.h"
 #include "PPUCBoardTypes.h"
 #include "PPUCProtocolV2.h"
+#include "SimBoardIo.h"
 #include "hardware/structs/vreg_and_chip_reset.h"
 
 extern IOBoardController ioBoardController;
@@ -43,9 +41,8 @@ namespace {
 
 constexpr ppuc::board::Profile kProfile = ppuc::board::self();
 
-int g_busFd = -1;
-int g_ctlFd = -1;
-pid_t g_parent = 0;
+simboard::Handle g_busFd = 0;
+simboard::Handle g_ctlFd = 0;
 uint8_t g_address = 0;
 std::mutex g_ctlWriteMutex;
 
@@ -56,10 +53,10 @@ void SendLine(const std::string& line) {
   const char* p = out.data();
   size_t left = out.size();
   while (left > 0) {
-    const ssize_t n = write(g_ctlFd, p, left);
+    const long n = simboard::Write(g_ctlFd, p, left);
     if (n <= 0) {
-      if (errno == EINTR) continue;
-      _exit(0);  // the simulator is gone
+      if (n < 0 && simboard::Interrupted()) continue;
+      std::_Exit(0);  // the simulator is gone
     }
     p += n;
     left -= (size_t)n;
@@ -165,10 +162,10 @@ struct BoardModel : public EventListener {
             ioBoardController.eventDispatcher()->rxCrcFailures();
         if (failures != crcFailures) {
           crcFailures = failures;
-          SendLine(Format(
-              "{\"ev\":\"finding\",\"kind\":\"frameDamaged\","
-              "\"crcFailures\":%u}",
-              failures));
+          SendLine(
+              Format("{\"ev\":\"finding\",\"kind\":\"frameDamaged\","
+                     "\"crcFailures\":%u}",
+                     failures));
           break;
         }
         // While configuring, the tuple just received is what the board
@@ -563,8 +560,9 @@ bool SetSwitch(uint16_t number, bool closed) {
   // Reported before the input changes, so the switch comes first in the
   // simulator's order (seq) and what follows from it after.
   if (port >= 0) {
-    SendLine(Format("{\"ev\":\"switch\",\"number\":%u,\"closed\":%s,\"pin\":%d}",
-                    number, closed ? "true" : "false", port));
+    SendLine(
+        Format("{\"ev\":\"switch\",\"number\":%u,\"closed\":%s,\"pin\":%d}",
+               number, closed ? "true" : "false", port));
     sim::SetInputLevel((uint8_t)port,
                        kProfile.inputsActiveHigh ? closed : !closed);
     return true;
@@ -631,10 +629,10 @@ void ReadCommands() {
   std::string pending;
   char buffer[4096];
   for (;;) {
-    const ssize_t n = read(g_ctlFd, buffer, sizeof(buffer));
+    const long n = simboard::Read(g_ctlFd, buffer, sizeof(buffer));
     if (n <= 0) {
-      if (n < 0 && errno == EINTR) continue;
-      _exit(0);
+      if (n < 0 && simboard::Interrupted()) continue;
+      std::_Exit(0);
     }
     pending.append(buffer, (size_t)n);
     size_t eol;
@@ -648,10 +646,10 @@ void ReadCommands() {
 void ReadBus() {
   uint8_t buffer[1024];
   for (;;) {
-    const ssize_t n = read(g_busFd, buffer, sizeof(buffer));
+    const long n = simboard::Read(g_busFd, buffer, sizeof(buffer));
     if (n <= 0) {
-      if (n < 0 && errno == EINTR) continue;
-      _exit(0);
+      if (n < 0 && simboard::Interrupted()) continue;
+      std::_Exit(0);
     }
     sim::BusReceive(buffer, (size_t)n);
   }
@@ -659,10 +657,10 @@ void ReadBus() {
 
 void WriteBus(const uint8_t* data, size_t size) {
   while (size > 0) {
-    const ssize_t n = write(g_busFd, data, size);
+    const long n = simboard::Write(g_busFd, data, size);
     if (n <= 0) {
-      if (n < 0 && errno == EINTR) continue;
-      _exit(0);
+      if (n < 0 && simboard::Interrupted()) continue;
+      std::_Exit(0);
     }
     data += n;
     size -= (size_t)n;
@@ -692,7 +690,7 @@ void Tick() {
       // The bus process is gone: nothing reads or feeds this board any more.
       // EOF on the bus and control sockets ends it first; this is for a
       // socket something else still holds open.
-      if (getppid() != g_parent) _exit(0);
+      if (simboard::ParentGone()) std::_Exit(0);
       CheckOutputsStayingOn();
       const uint32_t dropped = sim::BusRxDropped();
       if (dropped != lastDropped) {
@@ -708,7 +706,9 @@ void Tick() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  g_parent = getppid();
+  simboard::Init();
+  bool haveBus = false;
+  bool haveCtl = false;
   bool watchdogCaused = false;
   bool pioMode = false;
   bool diodes = true;
@@ -720,9 +720,9 @@ int main(int argc, char** argv) {
     if (arg == "--address")
       g_address = (uint8_t)atoi(value), i++;
     else if (arg == "--bus-fd")
-      g_busFd = atoi(value), i++;
+      haveBus = simboard::Parse(value, &g_busFd), i++;
     else if (arg == "--ctl-fd")
-      g_ctlFd = atoi(value), i++;
+      haveCtl = simboard::Parse(value, &g_ctlFd), i++;
     else if (arg == "--watchdog-reboot")
       watchdogCaused = true, scratch3 = (uint32_t)strtoul(value, nullptr, 0),
       chipReset = 0, i++;
@@ -733,12 +733,10 @@ int main(int argc, char** argv) {
     else if (arg == "--run-reset")
       chipReset = VREG_AND_CHIP_RESET_CHIP_RESET_HAD_RUN_BITS;
   }
-  if (g_busFd < 0 || g_ctlFd < 0) {
+  if (!haveBus || !haveCtl) {
     fprintf(stderr, "%s is started by ppuc-io-sim, not by hand.\n", argv[0]);
     return 2;
   }
-  signal(SIGPIPE, SIG_IGN);
-
   sim::Hooks hooks;
   hooks.busTx = WriteBus;
   hooks.pinChanged = OnPinChanged;

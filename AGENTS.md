@@ -83,7 +83,8 @@ Main files:
   (`sim_tests`), all in CI. A host-side protocol conformance suite against
   `PPUCProtocolV2.h` is in `test/conformance/`.
 - The board simulator (`sim/`, `docs/SIMULATOR.md`) builds this firmware for
-  macOS and Linux against `sim/hal/`, one process per board, with a simulated
+  macOS, Linux and Windows (MSYS2, `sim/common/SimPlatform.h`) against
+  `sim/hal/`, one process per board, with a simulated
   bus that libppuc reaches as serial port `sim:<socket>`. `sim/build.sh`
   builds it into `sim/bin/` (needs the `*.pio.h` of one firmware build), and
   `pio run -e sim_tests && .pio/build/sim_tests/program sim/bin` runs its

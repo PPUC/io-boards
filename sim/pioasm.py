@@ -16,9 +16,10 @@ project = env.subst("$PROJECT_DIR")  # noqa: F821
 packages = os.path.expanduser(os.path.join("~", ".platformio", "packages"))
 pioasm = None
 for name in ("tool-pioasm-rp2040-earlephilhower",):
-    candidate = os.path.join(packages, name, "pioasm")
-    if os.path.exists(candidate):
-        pioasm = candidate
+    for exe in ("pioasm", "pioasm.exe"):
+        candidate = os.path.join(packages, name, exe)
+        if os.path.exists(candidate):
+            pioasm = candidate
 
 missing = []
 for root, _, files in os.walk(os.path.join(project, "src")):
