@@ -1,5 +1,6 @@
 #include "StrobedSwitchMatrix.h"
 
+#include "../SafeOff.h"
 #include "SwitchMatrixPIO/StrobedMatrix8x16.pio.h"
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
@@ -50,6 +51,13 @@ void StrobedSwitchMatrix::drainSamples() {
   // this loop has emptied it.
   while (!pio_sm_is_rx_fifo_empty(pio, sm)) {
     const uint32_t word = pio_sm_get(pio, sm);
+    if (g_outputsForcedOff) {
+      pinsTaken = true;
+    }
+    if (pinsTaken) {
+      // No strobe reaches the matrix, so every switch would read open.
+      continue;
+    }
     const uint8_t count = logic.decode(word, time_us_64(), edges,
                                        StrobedSwitchMatrixLogic::kMaxRows);
     for (uint8_t i = 0; i < count; i++) {
@@ -184,12 +192,50 @@ void StrobedSwitchMatrix::resendStableStates() {
   }
 }
 
+// Says again only what the dispatcher has wrong, an edge lost to a full queue.
+//
+// A refresh comes every 100 idle polls, about every 0.4 s. Sending every state
+// as an event each time told the effects that a held switch had just closed,
+// and they started over and over.
+void StrobedSwitchMatrix::repairReportedStates() {
+  if (pendingEventHead != pendingEventTail) {
+    // Edges are still on their way; the next refresh compares again.
+    return;
+  }
+  StrobedSwitchMatrixLogic::Edge states[StrobedSwitchMatrixLogic::kMaxColumns *
+                                        StrobedSwitchMatrixLogic::kMaxRows];
+  const uint8_t count =
+      logic.snapshot(states, StrobedSwitchMatrixLogic::kMaxColumns *
+                                 StrobedSwitchMatrixLogic::kMaxRows);
+  for (uint8_t i = 0; i < count; i++) {
+    if (_eventDispatcher->getSwitchState(states[i].number) !=
+        (states[i].state != 0)) {
+      _eventDispatcher->dispatch(new Event(
+          EVENT_SOURCE_SWITCH, word(0, states[i].number), states[i].state));
+    }
+  }
+}
+
+// The watchdog took the strobes by switching them to plain GPIO, and nothing
+// hands them back to the PIO block. Start the scan afresh, which does; samples
+// from the time without strobes go with the FIFO.
+void StrobedSwitchMatrix::takePinsBack() {
+  if (!running || !pinsTaken || g_outputsForcedOff) {
+    return;
+  }
+  stopReader();
+  logic.forgetCandidates();
+  pinsTaken = false;
+  startReader();
+}
+
 void StrobedSwitchMatrix::resetConfig() {
   stopReader();
   releaseProgram();
 
   logic.reset();
   active = false;
+  pinsTaken = false;
   pendingEventHead = 0;
   pendingEventTail = 0;
   memset(pendingEvents, 0, sizeof(pendingEvents));
@@ -198,6 +244,7 @@ void StrobedSwitchMatrix::resetConfig() {
 void StrobedSwitchMatrix::handleEvent(Event* event) {
   switch (event->sourceId) {
     case EVENT_POLL_EVENTS: {
+      takePinsBack();
       while (true) {
         StrobedSwitchMatrixLogic::Edge pending;
         const uint32_t irqState = save_and_disable_interrupts();
@@ -229,7 +276,7 @@ void StrobedSwitchMatrix::handleEvent(Event* event) {
     case EVENT_REFRESH_SWITCHES:
       if (active) {
         stopReader();
-        resendStableStates();
+        repairReportedStates();
         startReader();
       }
       break;

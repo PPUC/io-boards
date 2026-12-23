@@ -671,6 +671,14 @@ reader read eight pins. Keep the pair within 32 slots: they must share a
 block. Still to check on hardware: whether the rows settle within the 80 ns
 between strobe and read.
 
+Both matrix drivers report a state as an event only when it changed. The
+refresh (`EVENT_REFRESH_SWITCHES`, every 100 idle polls) sends the full bitmap
+to the host but raises an event only where the dispatcher is wrong: an event is
+a press to the effects, and a held switch restarted them every 0.4 s before
+0.5.14. A driver that runs outputs from a PIO block has to take its pins back
+after the watchdog (`SafeOff.h`); `StrobedSwitchMatrix` ignores the samples
+meanwhile, so held switches never read open.
+
 **Not yet verified on hardware**, and to check before flipping
 `BoardTypeValidatedOnHardware()`:
 

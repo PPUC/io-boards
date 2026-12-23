@@ -65,6 +65,12 @@ class StrobedSwitchMatrixLogic {
     memset(lastEdgeUs, 0, sizeof(lastEdgeUs));
   }
 
+  // The scan was interrupted: the next two samples of a column have to agree
+  // on their own. What was reported stays.
+  void forgetCandidates() {
+    memset(haveCandidate, 0, sizeof(haveCandidate));
+  }
+
   void setActiveLow(bool low) { activeLow = low; }
 
   // The number of returns a position is counted in: position = column * rows +

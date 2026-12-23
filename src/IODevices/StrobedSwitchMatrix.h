@@ -58,6 +58,8 @@ class StrobedSwitchMatrix : public EventListener {
   void stopReader();
   void releaseProgram();
   void resendStableStates();
+  void repairReportedStates();
+  void takePinsBack();
 
   byte boardId;
   ppuc::board::StrobedMatrixProfile profile;
@@ -65,6 +67,9 @@ class StrobedSwitchMatrix : public EventListener {
   bool active = false;
   bool running = false;
   bool programLoaded = false;
+  // The watchdog has driven the strobes low, or did until just now: samples
+  // say "open" whatever the switches do.
+  volatile bool pinsTaken = false;
   PIO pio = nullptr;
   uint sm = 0;
   uint programOffset = 0;

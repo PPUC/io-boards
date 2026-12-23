@@ -1167,6 +1167,143 @@ std::vector<SwitchEvent> RunMatrix(
   return heard;
 }
 
+// A host that goes quiet has the watchdog drive the strobes low. When it polls
+// again the scan has to have them back - without the refresh, which restarts
+// the reader and hid this - and a switch held all along never reads open.
+void TestStrobedMatrixComesBackAfterTheWatchdog() {
+  Simulator sim("0:IO_16x8_matrix", "--pio all");
+  REQUIRE(sim.ok());
+  Host host(sim, 0);
+  std::vector<Config> config = {
+      {0, CONFIG_TOPIC_SWITCH_MATRIX, 0, CONFIG_TOPIC_NUM_ROWS, 8},
+      {0, CONFIG_TOPIC_SWITCH_CHAIN, 0, CONFIG_TOPIC_SWITCH_IDLE_REFRESH, 0},
+      {0, CONFIG_TOPIC_SWITCH_CHAIN, 1, CONFIG_TOPIC_NEXT_BOARD, v2::kNoBoard}};
+  for (uint32_t pos : {5u, 20u, 63u}) {
+    config.push_back(
+        {0, CONFIG_TOPIC_SWITCH_MATRIX, 0, CONFIG_TOPIC_PORT, pos});
+    config.push_back(
+        {0, CONFIG_TOPIC_SWITCH_MATRIX, 1, CONFIG_TOPIC_NUMBER, 100 + pos});
+    host.switches.push_back((uint16_t)(100 + pos));
+  }
+  host.coils = {1};
+  host.lamps = {1};
+  host.Restart();
+  REQUIRE(host.Configure(config));
+  CHECK(host.rejected == 0);
+  host.Start();
+  std::vector<uint8_t> last(1, 0);
+  int heldReadOpen = 0;
+  bool held = false;
+  auto see = [&](const std::vector<uint8_t>& bitmap) {
+    last = bitmap;
+    if (held && !v2::GetBitmapBit(bitmap.data(), 0)) heldReadOpen++;
+  };
+  host.Run(200, see);
+  sim.Switch(105, true);
+  sim.Switch(163, true);
+  host.Run(200, see);
+  CHECK(v2::GetBitmapBit(last.data(), 0));
+  CHECK(v2::GetBitmapBit(last.data(), 2));
+  held = true;
+
+  // It cuts after 3 s without a poll and looks once a second: by 4.5 s it has.
+  std::this_thread::sleep_for(std::chrono::milliseconds(3200));
+  // 163 opens while nobody listens.
+  sim.Switch(163, false);
+  std::this_thread::sleep_for(std::chrono::milliseconds(1300));
+  sim.Drain();
+  host.Run(1500, see);
+  CHECK(heldReadOpen == 0);
+  CHECK(v2::GetBitmapBit(last.data(), 0));
+  CHECK(!v2::GetBitmapBit(last.data(), 2));
+  sim.Switch(120, true);
+  host.Run(200, see);
+  CHECK(v2::GetBitmapBit(last.data(), 1));
+}
+
+// The idle refresh, every 100 polls, is no news: a held matrix switch starts
+// its effect once.
+void CheckHeldMatrixSwitchStartsItsEffectOnce(const std::string& boardType) {
+  Simulator sim("0:" + boardType);
+  REQUIRE(sim.ok());
+  Host host(sim, 0);
+  std::vector<Config> config = {
+      {0, CONFIG_TOPIC_SWITCH_MATRIX, 0, CONFIG_TOPIC_NUM_ROWS, 8},
+      {0, CONFIG_TOPIC_SWITCH_MATRIX, 0, CONFIG_TOPIC_PORT, 5},
+      {0, CONFIG_TOPIC_SWITCH_MATRIX, 1, CONFIG_TOPIC_NUMBER, 105}};
+  auto add = [&](uint8_t topic,
+                 const std::vector<std::pair<uint8_t, uint32_t>>& keys) {
+    uint8_t i = 0;
+    for (const auto& k : keys)
+      config.push_back({0, topic, i++, k.first, k.second});
+  };
+  const uint32_t kStrip = 29;
+  add(CONFIG_TOPIC_LED_STRING, {{CONFIG_TOPIC_PORT, kStrip},
+                                {CONFIG_TOPIC_TYPE, 0x52},  // NEO_GRB
+                                {CONFIG_TOPIC_BRIGHTNESS, 255},
+                                {CONFIG_TOPIC_AMOUNT_LEDS, 2},
+                                {CONFIG_TOPIC_AFTER_GLOW, 0},
+                                {CONFIG_TOPIC_LIGHT_UP, 0}});
+  add(CONFIG_TOPIC_LED_SEGMENT, {{CONFIG_TOPIC_PORT, kStrip},
+                                 {CONFIG_TOPIC_NUMBER, 0},
+                                 {CONFIG_TOPIC_FROM, 0},
+                                 {CONFIG_TOPIC_TO, 1}});
+  add(CONFIG_TOPIC_LED_EFFECT, {{CONFIG_TOPIC_PORT, kStrip},
+                                {CONFIG_TOPIC_LED_SEGMENT, 0},
+                                {CONFIG_TOPIC_COLOR, 0xFF0000},
+                                {CONFIG_TOPIC_DURATION, 100},
+                                {CONFIG_TOPIC_EFFECT, 0},  // static
+                                {CONFIG_TOPIC_SPEED, 1000},
+                                {CONFIG_TOPIC_MODE, 0},
+                                {CONFIG_TOPIC_PRIORITY, 1},
+                                {CONFIG_TOPIC_REPEAT, 0}});
+  add(CONFIG_TOPIC_TRIGGER, {{CONFIG_TOPIC_PORT, kStrip},
+                             {CONFIG_TOPIC_TYPE, CONFIG_TOPIC_LED_EFFECT},
+                             {CONFIG_TOPIC_SOURCE, EVENT_SOURCE_SWITCH},
+                             {CONFIG_TOPIC_NUMBER, 105},
+                             {CONFIG_TOPIC_VALUE, 1}});
+  config.push_back(
+      {0, CONFIG_TOPIC_SWITCH_CHAIN, 0, CONFIG_TOPIC_NEXT_BOARD, v2::kNoBoard});
+  host.coils = {1};
+  host.lamps = {1};
+  host.switches = {105};
+  host.Restart();
+  REQUIRE(host.Configure(config));
+  CHECK(host.rejected == 0);
+  host.Start();
+  host.Run(300);
+  const size_t mark = sim.Mark();
+  sim.Switch(105, true);
+  int refreshes = 0;
+  host.Run(2000, [&](const std::vector<uint8_t>& bitmap) {
+    if (v2::GetBitmapBit(bitmap.data(), 0)) refreshes++;
+  });
+  // The full state still goes out with every refresh.
+  CHECK(refreshes >= 3);
+  int starts = 0;
+  bool lit = false;
+  sim.WaitFor(
+      [&](const std::string& l) {
+        const std::string color =
+            Value(l, "ev") == "leds" ? Value(l, "0") : "";
+        if (!color.empty()) {
+          const bool on = color != "000000";
+          if (on && !lit) starts++;
+          lit = on;
+        }
+        return false;
+      },
+      100, mark);
+  if (starts != 1)
+    fprintf(stderr, "  %s: %d starts\n", boardType.c_str(), starts);
+  CHECK(starts == 1);
+}
+
+void TestHeldMatrixSwitchStartsItsEffectOnce() {
+  CheckHeldMatrixSwitchStartsItsEffectOnce("IO_16x8_matrix");
+  CheckHeldMatrixSwitchStartsItsEffectOnce("IO_16_8_1");
+}
+
 // Every position in turn: pressed and released, each heard once, as itself.
 void CheckEveryPosition(const MatrixRun& run, const char* what) {
   std::vector<std::pair<int, bool>> steps;
@@ -1405,6 +1542,10 @@ int main(int argc, char** argv) {
        TestStrobedMatrixEveryPosition},
       {"strobed matrix: active-low", TestStrobedMatrixActiveLow},
       {"strobed matrix: ghosting without diodes", TestStrobedMatrixGhosting},
+      {"strobed matrix: back after the watchdog",
+       TestStrobedMatrixComesBackAfterTheWatchdog},
+      {"a held matrix switch starts its effect once",
+       TestHeldMatrixSwitchStartsItsEffectOnce},
       {"FIFO and PIO mode agree", TestFifoAndPioModesAgree},
       {"four-column matrix: every position", TestFourColumnMatrix},
       {"four-column matrix: FIFO and PIO mode agree",

@@ -444,6 +444,13 @@ Found with the simulator. None is open.
 
 Fixed:
 
+- **IO_16x8_matrix went blind after the watchdog** (found and fixed
+  2026-12-23). The watchdog drives the strobes low as plain GPIO, and the scan
+  did not take them back: every switch read open until the next refresh, or for
+  good with the refresh off.
+- **A held matrix switch restarted its effect every 0.4 s** (found and fixed
+  2026-12-23), on `IO_16x8_matrix` and `IO_16_8_1`. The refresh raised an event
+  for every matrix switch, changed or not.
 - **IO_16_8_1's four-column matrix never reported** (found 2026-12-19, fixed
   2026-12-20). Four defects stood behind one another; `IO_16_8_1` has not run
   a matrix on hardware yet.

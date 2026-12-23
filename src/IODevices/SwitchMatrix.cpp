@@ -271,7 +271,15 @@ void SwitchMatrix::startReader() {
   pio_sm_set_enabled(pio, sm_rows, true);
 }
 
-void SwitchMatrix::resendStableStates() {
+// With onlyWrong, says again only what the dispatcher has wrong, an edge lost to
+// a full queue. A refresh comes every 100 idle polls, about every 0.4 s: every
+// state as an event each time told the effects that a held switch had just
+// closed, and they started over and over.
+void SwitchMatrix::resendStableStates(bool onlyWrong) {
+  if (onlyWrong && pendingEventHead != pendingEventTail) {
+    // Edges are still on their way; the next refresh compares again.
+    return;
+  }
   for (int column = 0; column < profile.columns; column++) {
     for (int row = 0; row < numRows; row++) {
       const uint8_t pos = column * numRows + row;
@@ -282,6 +290,10 @@ void SwitchMatrix::resendStableStates() {
       const uint32_t mask = 1u << ((profile.columns - 1 - column) * numRows + row);
       const bool rawBit = (lastStable & mask) != 0;
       const bool switchState = activeLow ? !rawBit : rawBit;
+      if (onlyWrong &&
+          _eventDispatcher->getSwitchState(mapping[pos]) == switchState) {
+        continue;
+      }
       _eventDispatcher->dispatch(
           new Event(EVENT_SOURCE_SWITCH, word(0, mapping[pos]),
                     switchState ? 1 : 0));
@@ -411,7 +423,7 @@ void SwitchMatrix::handleEvent(Event* event) {
     case EVENT_REFRESH_SWITCHES:
       if (active) {
         stopReader();
-        resendStableStates();
+        resendStableStates(true);
         startReader();
       }
       break;

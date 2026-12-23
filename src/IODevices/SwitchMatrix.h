@@ -93,7 +93,7 @@ class SwitchMatrix : public EventListener {
   void startReader();
   void releasePrograms();
   void seedIdleStableState();
-  void resendStableStates();
+  void resendStableStates(bool onlyWrong = false);
   bool isConfiguredGeometrySupported() const;
   byte boardId;
   SwitchMatrixProfile profile = {0, 0, 0, 0};
