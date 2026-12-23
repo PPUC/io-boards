@@ -235,6 +235,9 @@ struct Event {
   uint8_t sourceId;
   uint16_t eventId;
   uint8_t value;
+  // The listeners of this core get the event at once in dispatch(), not when
+  // the queue is processed. Holds for this core only, see
+  // MultiCoreCrossLink::popEvent().
   bool localFast;
   // A switch event a board synthesized from another board's switch frame,
   // rather than read from its own inputs. Board-internal: it never goes on

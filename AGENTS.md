@@ -28,7 +28,10 @@ The firmware runs on a dual-core RP2040.
 
 - Core 0 owns `IOBoardController`, `EventDispatcher`, and the RS485 bus.
 - Core 1 runs `EffectsController`.
-- The two cores exchange events through `MultiCoreCrossLink`.
+- The two cores exchange events through `MultiCoreCrossLink`. `localFast`
+  stays behind: it means the raising core's listeners already had the event.
+  Before 0.5.14 it crossed, and a switch of another board or a fast-flip or
+  stop switch of the same board started no effect.
 - The board address is read from the analog DIP/resistor ladder on GPIO 28 in
   `IOBoardController`.
 - `main.cpp` sets `SYS_CLK_MHZ 200`, maps the UART explicitly and starts core

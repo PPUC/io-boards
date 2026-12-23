@@ -15,7 +15,6 @@ typedef struct QueuedEvent {
   byte sourceId;
   word eventId;
   byte value;
-  bool localFast;
 } EventItem;
 
 typedef struct QueuedConfigEvent {
@@ -43,7 +42,6 @@ class MultiCoreCrossLink {
     queuedEvent.sourceId = event->sourceId;
     queuedEvent.eventId = event->eventId;
     queuedEvent.value = event->value;
-    queuedEvent.localFast = event->localFast;
 
     queue_add_blocking(&_eventQueue[get_core_num() ^ 1], &queuedEvent);
   }
@@ -53,17 +51,20 @@ class MultiCoreCrossLink {
     queuedEvent.sourceId = event->sourceId;
     queuedEvent.eventId = event->eventId;
     queuedEvent.value = event->value;
-    queuedEvent.localFast = event->localFast;
 
     return queue_try_add(&_eventQueue[get_core_num() ^ 1], &queuedEvent);
   }
 
+  // Event::localFast does not cross: it says that the listeners of the core
+  // that raised the event already had it. Those of this core did not, and
+  // with the flag they were passed over: no switch of another board, and no
+  // fast-flip or stop switch of this one, ever started an effect.
   Event *popEvent() {
     QueuedEvent queuedEvent;
     queue_remove_blocking(&_eventQueue[get_core_num()], &queuedEvent);
 
     return new Event(queuedEvent.sourceId, queuedEvent.eventId,
-                     queuedEvent.value, queuedEvent.localFast);
+                     queuedEvent.value);
   }
 
   int eventAvailable() { return queue_get_level(&_eventQueue[get_core_num()]); }

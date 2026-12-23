@@ -412,6 +412,24 @@ class Host {
     return replies;
   }
 
+  // Run() for more than one board: reads every reply of the chain.
+  void RunChain(int ms) {
+    const auto end = Clock::now() + std::chrono::milliseconds(ms);
+    auto next = Clock::now();
+    while (Clock::now() < end) {
+      uint8_t frame[512];
+      const uint8_t gi[v2::kGiStrings] = {8, 8, 8, 8, 8};
+      m_sim.Write(frame, v2::BuildOutputStateFrame(frame, m_board, sequence++,
+                                                   epoch, cfg, m_coilBits,
+                                                   m_lampBits, gi));
+      std::vector<uint8_t> reply;
+      while (m_sim.ReadFrame(reply, 30, cfg) && reply[2] != v2::kNoBoard) {
+      }
+      next += std::chrono::milliseconds(4);
+      std::this_thread::sleep_until(next);
+    }
+  }
+
   uint8_t lastStatus() const { return m_lastStatus; }
 
  private:
@@ -978,6 +996,90 @@ void TestTwoBoardsShareTheChainAndThroughput() {
   CHECK(Value(bus, "collisions") == "0");
 }
 
+// The effects run on core 1, the bus and the switches on core 0. A switch of
+// another board and one that fires a coil by fast flip are handled at once on
+// core 0; the effects still have to hear of them.
+void TestFastAndRemoteSwitchesStartEffects() {
+  Simulator sim("0:IO_16_8_1,1:Opto_16");
+  REQUIRE(sim.ok());
+  Host host(sim, 0);
+  host.coils = {7, 8};
+  host.lamps = {40};
+  host.switches = {11, 12, 21};
+  host.Restart();
+  auto config = Board0Config();
+  config.back() = {0, CONFIG_TOPIC_SWITCH_CHAIN, 0, CONFIG_TOPIC_NEXT_BOARD, 1};
+  auto add = [&](uint8_t topic,
+                 const std::vector<std::pair<uint8_t, uint32_t>>& keys) {
+    uint8_t i = 0;
+    for (const auto& k : keys)
+      config.push_back({0, topic, i++, k.first, k.second});
+  };
+  // Three segments of two LEDs, each with an effect of its own switch: 11 is
+  // an ordinary one, 12 fires the sling, 21 is on board 1.
+  const uint32_t kStrip = 29;
+  add(CONFIG_TOPIC_LED_STRING, {{CONFIG_TOPIC_PORT, kStrip},
+                                {CONFIG_TOPIC_TYPE, 0x52},  // NEO_GRB
+                                {CONFIG_TOPIC_BRIGHTNESS, 255},
+                                {CONFIG_TOPIC_AMOUNT_LEDS, 6},
+                                {CONFIG_TOPIC_AFTER_GLOW, 0},
+                                {CONFIG_TOPIC_LIGHT_UP, 0}});
+  const uint32_t numbers[] = {11, 12, 21};
+  for (uint32_t segment = 0; segment < 3; segment++) {
+    add(CONFIG_TOPIC_LED_SEGMENT, {{CONFIG_TOPIC_PORT, kStrip},
+                                   {CONFIG_TOPIC_NUMBER, segment},
+                                   {CONFIG_TOPIC_FROM, segment * 2},
+                                   {CONFIG_TOPIC_TO, segment * 2 + 1}});
+  }
+  for (uint32_t segment = 0; segment < 3; segment++) {
+    add(CONFIG_TOPIC_LED_EFFECT, {{CONFIG_TOPIC_PORT, kStrip},
+                                  {CONFIG_TOPIC_LED_SEGMENT, segment},
+                                  {CONFIG_TOPIC_COLOR, 0xFF0000},
+                                  {CONFIG_TOPIC_DURATION, 0},
+                                  {CONFIG_TOPIC_EFFECT, 0},  // static
+                                  {CONFIG_TOPIC_SPEED, 1000},
+                                  {CONFIG_TOPIC_MODE, 0},
+                                  {CONFIG_TOPIC_PRIORITY, 1},
+                                  {CONFIG_TOPIC_REPEAT, 0}});
+    add(CONFIG_TOPIC_TRIGGER, {{CONFIG_TOPIC_PORT, kStrip},
+                               {CONFIG_TOPIC_TYPE, CONFIG_TOPIC_LED_EFFECT},
+                               {CONFIG_TOPIC_SOURCE, EVENT_SOURCE_SWITCH},
+                               {CONFIG_TOPIC_NUMBER, numbers[segment]},
+                               {CONFIG_TOPIC_VALUE, 1}});
+  }
+  REQUIRE(host.Configure(config));
+  REQUIRE(host.Configure(
+      {{1, CONFIG_TOPIC_SWITCHES, 0, CONFIG_TOPIC_PORT, 5},
+       {1, CONFIG_TOPIC_SWITCHES, 1, CONFIG_TOPIC_NUMBER, 21},
+       {1, CONFIG_TOPIC_SWITCHES, 2, CONFIG_TOPIC_DEBOUNCE_TIME, 2},
+       {1, CONFIG_TOPIC_SWITCH_CHAIN, 0, CONFIG_TOPIC_NEXT_BOARD,
+        v2::kNoBoard}}));
+  CHECK(host.rejected == 0);
+  host.Start();
+  host.RunChain(200);
+
+  for (uint32_t segment = 0; segment < 3; segment++) {
+    const size_t mark = sim.Mark();
+    sim.Switch((int)numbers[segment], true);
+    host.RunChain(300);
+    const std::string led = std::to_string(segment * 2);
+    const bool lit =
+        !sim.WaitFor(
+                [&](const std::string& l) {
+                  const std::string color = Value(l, led.c_str());
+                  return Value(l, "ev") == "leds" && Value(l, "board") == "0" &&
+                         !color.empty() && color != "000000";
+                },
+                200, mark)
+             .empty();
+    if (!lit) {
+      fprintf(stderr, "  switch %u started no effect\n",
+              (unsigned)numbers[segment]);
+    }
+    CHECK(lit);
+  }
+}
+
 // --- switch matrices, in both modes
 // ---------------------------------------------------
 
@@ -1296,6 +1398,8 @@ int main(int argc, char** argv) {
       {"a reset frame reboots the board", TestResetFrameRebootsTheBoard},
       {"two boards share the chain; throughput",
        TestTwoBoardsShareTheChainAndThroughput},
+      {"fast and other boards' switches start effects",
+       TestFastAndRemoteSwitchesStartEffects},
       {"a slow reader does not slow the bus", TestASlowReaderDoesNotSlowTheBus},
       {"strobed matrix: every position, both modes",
        TestStrobedMatrixEveryPosition},
