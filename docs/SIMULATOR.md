@@ -403,7 +403,7 @@ finds `ppuc-scoreboard-preview`.
   kick and cool-down, the watchdog, a reset frame rebooting a board, two
   boards sharing the switch chain at 250 output frames a second; and the
   strobed matrix in both modes - every position arriving as itself exactly
-  once, active-low, a ghost without diodes, FIFO and PIO mode hearing the
+  once, with `activeLow` set or not, a ghost without diodes, FIFO and PIO mode hearing the
   same events for the same presses; and `IO_16_8_1`'s four-column matrix the
   same way, with 8 and 4 rows, active-low and active-high. CI runs the whole suite a second time
   with every board in PIO mode (`PPUC_SIM_ARGS="--pio all"`).
@@ -415,7 +415,7 @@ finds `ppuc-scoreboard-preview`.
   reads 3 cycles after releasing them, and resets at least every 5 us;
   `Opto_16`'s never drives a pin. The strobed matrix strobes GPIO 19-24 and
   26-27 in that order, one at a time, every sample tagged, and every position
-  decoded by `StrobedSwitchMatrixLogic` as itself in both polarities; three
+  decoded by `StrobedSwitchMatrixLogic` as itself; three
   corners without diodes read the fourth. `IO_16_8_1`'s matrix programs fit
   one block together, strobe GPIO 15-18 in turn, one at a time, and report
   every position once at its place, with 4 and 8 rows in both polarities,

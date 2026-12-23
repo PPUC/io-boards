@@ -110,6 +110,13 @@ struct BoardModel : public EventListener {
   std::map<uint16_t, uint8_t> matrixPositions;
   uint8_t matrixRows = 0;
   bool matrixActiveLow = false;
+  // What a closed switch does to its row's pin: wired by the board where it has
+  // its own matrix inputs, by the configuration otherwise.
+  bool matrixReadsLow() const {
+    return kProfile.strobedMatrix.strobes
+               ? kProfile.strobedMatrix.returnsActiveLow
+               : matrixActiveLow;
+  }
   // Outputs: GPIO -> what the host said it is.
   std::map<uint8_t, PwmOutput> outputs;
   // Lamp matrix: position -> number, and lamps on one output: GPIO -> number.
@@ -210,11 +217,11 @@ struct BoardModel : public EventListener {
         switch (event->key) {
           case CONFIG_TOPIC_ACTIVE_LOW:
             if (event->value) matrixActiveLow = true;
-            sim::SetMatrixGeometry(matrixRows, matrixActiveLow);
+            sim::SetMatrixGeometry(matrixRows, matrixReadsLow());
             break;
           case CONFIG_TOPIC_NUM_ROWS:
             matrixRows = (uint8_t)event->value;
-            sim::SetMatrixGeometry(matrixRows, matrixActiveLow);
+            sim::SetMatrixGeometry(matrixRows, matrixReadsLow());
             break;
           case CONFIG_TOPIC_PORT:
             matrixPort = event->value;

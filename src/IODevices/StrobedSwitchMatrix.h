@@ -39,7 +39,6 @@ class StrobedSwitchMatrix : public EventListener {
     _eventDispatcher->addListener(this, EVENT_REFRESH_SWITCHES);
   }
 
-  void setActiveLow() { logic.setActiveLow(true); }
   bool setNumRows(uint8_t n) { return logic.setNumRows(n); }
   bool registerSwitch(byte p, byte n);
   void resetConfig();

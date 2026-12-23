@@ -268,9 +268,9 @@ struct StrobedRig {
   pio::BoardPins pins{profile};
 
   // As StrobedSwitchMatrix::startReader() sets it up.
-  explicit StrobedRig(uint8_t rows, bool activeLow) {
+  explicit StrobedRig(uint8_t rows) {
     const auto& p = profile.strobedMatrix;
-    pins.SetMatrixGeometry(rows, activeLow);
+    pins.SetMatrixGeometry(rows, p.returnsActiveLow);
     chip.model = &pins;
     chip.block[0].Load(strobed_matrix_8x16_pio_program.instructions,
                        strobed_matrix_8x16_pio_program.length, 0);
@@ -296,7 +296,7 @@ struct StrobedRig {
 
 void TestStrobeOrder() {
   printf("IO_16x8_matrix scan (strobed_matrix_8x16_pio)\n");
-  StrobedRig rig(4, false);
+  StrobedRig rig(4);
   const auto& p = rig.profile.strobedMatrix;
   std::vector<uint8_t> order;
   bool oneHot = true;
@@ -334,14 +334,12 @@ void TestStrobeOrder() {
 }
 
 // Each position, closed and opened, decoded by the firmware's own logic.
-void TestStrobedPositions(bool activeLow) {
-  printf("IO_16x8_matrix positions, %s\n",
-         activeLow ? "active-low" : "active-high");
+void TestStrobedPositions() {
+  printf("IO_16x8_matrix positions\n");
   const uint8_t rows = 4;
-  StrobedRig rig(rows, activeLow);
+  StrobedRig rig(rows);
   StrobedSwitchMatrixLogic logic;
   logic.configure(rig.profile.strobedMatrix);
-  logic.setActiveLow(activeLow);
   logic.setNumRows(rows);
   const uint8_t positions = (uint8_t)(rig.profile.strobedMatrix.strobes * rows);
   for (uint8_t pos = 0; pos < positions; pos++)
@@ -386,7 +384,7 @@ void TestStrobedPositions(bool activeLow) {
 
 void TestStrobedGhosting() {
   printf("IO_16x8_matrix without diodes\n");
-  StrobedRig rig(4, false);
+  StrobedRig rig(4);
   rig.pins.SetDiodes(false);
   StrobedSwitchMatrixLogic logic;
   logic.configure(rig.profile.strobedMatrix);
@@ -718,8 +716,7 @@ int main() {
     TestOpto16Reader();
     TestNarrowReaders();
     TestStrobeOrder();
-    TestStrobedPositions(false);
-    TestStrobedPositions(true);
+    TestStrobedPositions();
     TestStrobedGhosting();
     TestFourColumnMatrix(8, true);
     TestFourColumnMatrix(4, true);

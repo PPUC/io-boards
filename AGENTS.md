@@ -682,12 +682,19 @@ meanwhile, so held switches never read open.
 **Not yet verified on hardware**, and to check before flipping
 `BoardTypeValidatedOnHardware()`:
 
-- `IO_16x8_matrix`: return polarity at the GPIO (the inputs are LM339
-  comparators; `activeLow` in the config selects it), the settle time before
-  sampling (80 us), and ghosting with several switches closed.
-- `Out_8x10`: that both groups of switches are on with the GPIO high, column
-  brightness and ghosting at the 252 us on / 14 us off slot, and that lamps come
-  back after the watchdog has held the outputs off.
+- `IO_16x8_matrix`: one switch, then the corners of the matrix, then several
+  switches at once; the settle time before sampling (80 us, where the RC of the
+  inputs needs 40 to 60 by calculation).
+- `Out_8x10`: column brightness and ghosting at the 252 us on / 14 us off slot,
+  and that lamps come back after the watchdog has held the outputs off.
+
+Both were checked against their schematics (Hardware_IO_16x8_matrix and
+Hardware_Out_8x10, V1.0.0) on 2026-12-23: every GPIO reaches the connector line
+the profile names. On `IO_16x8_matrix` a closed switch always reads low, so the
+profile's `returnsActiveLow` decides and `activeLow` from the host is ignored;
+GPIO 15-18 are comparator outputs and are not reset, as on `Opto_16`. On
+`Out_8x10` both groups are on with the GPIO high. Its high-side FETs switch off
+through 2 k, a few us by estimate, within the 14 us gap.
 
 `Opto_16` has been checked: in a machine it reads its optos and drives a WS2812
 string, and it took 0.3.4 over RS485 from 0.3.3.

@@ -18,8 +18,10 @@ using Logic = StrobedSwitchMatrixLogic;
 Logic g_logic;
 uint64_t g_now = 0;
 
-// The word the scan pushes for one column, with the given returns high.
-uint32_t sample(uint8_t strobeGpio, uint16_t returns) {
+// The word the scan pushes for one column, with the given returns closed. A
+// closed switch pulls its return low (the board's LM339 inputs).
+uint32_t sample(uint8_t strobeGpio, uint16_t closed) {
+  const uint16_t returns = static_cast<uint16_t>(~closed);
   return (static_cast<uint32_t>(returns) << 9) | (1u << (strobeGpio - 19));
 }
 
@@ -126,17 +128,23 @@ void positions_outside_the_matrix_are_refused(void) {
   TEST_ASSERT_FALSE(g_logic.registerSwitch(64, 1));
 }
 
-void active_low_returns_read_closed_as_zero(void) {
-  g_logic.setActiveLow(true);
+// The raw word, not sample(): the polarity is the board's, not a setting.
+void a_return_pulled_low_is_a_closed_switch(void) {
   g_logic.registerSwitch(0, 11);
   Logic::Edge edges[16];
+  const uint32_t strobe = 1u << (27 - 19);
+  auto raw = [&](uint16_t returns) {
+    g_now += 1000;
+    return g_logic.decode((static_cast<uint32_t>(returns) << 9) | strobe, g_now,
+                          edges, 16);
+  };
 
   // Everything high: every switch open.
-  scan(27, 0xFFFF, edges);
-  TEST_ASSERT_EQUAL_UINT8(0, scan(27, 0xFFFF, edges));
+  raw(0xFFFF);
+  TEST_ASSERT_EQUAL_UINT8(0, raw(0xFFFF));
 
-  scan(27, 0xFFFE, edges);
-  TEST_ASSERT_EQUAL_UINT8(1, scan(27, 0xFFFE, edges));
+  raw(0xFFFE);
+  TEST_ASSERT_EQUAL_UINT8(1, raw(0xFFFE));
   TEST_ASSERT_EQUAL_UINT8(11, edges[0].number);
   TEST_ASSERT_EQUAL_UINT8(1, edges[0].state);
 }
@@ -210,7 +218,6 @@ void a_snapshot_reports_every_registered_switch(void) {
 
 void reset_forgets_the_configuration(void) {
   g_logic.setNumRows(8);
-  g_logic.setActiveLow(true);
   g_logic.registerSwitch(0, 11);
   g_logic.reset();
 
@@ -229,7 +236,7 @@ int main(int, char**) {
   RUN_TEST(the_same_return_in_another_column_is_another_switch);
   RUN_TEST(positions_follow_the_configured_row_count);
   RUN_TEST(positions_outside_the_matrix_are_refused);
-  RUN_TEST(active_low_returns_read_closed_as_zero);
+  RUN_TEST(a_return_pulled_low_is_a_closed_switch);
   RUN_TEST(a_switch_closed_at_power_on_is_reported);
   RUN_TEST(chatter_inside_the_lockout_is_held_back);
   RUN_TEST(an_edge_that_does_not_fit_is_reported_on_the_next_scan);

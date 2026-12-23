@@ -137,6 +137,11 @@ void io_16x8_matrix_strobes_run_downwards_around_the_led(void) {
     TEST_ASSERT_TRUE(p.isStrobePin(pin));
     TEST_ASSERT_TRUE(p.allowsPwm(pin));
   }
+  // LM339 inputs, as traced in the schematic: a closed switch reads low, and
+  // nothing may drive GPIO 15-18 against the comparators.
+  TEST_ASSERT_TRUE(p.strobedMatrix.returnsActiveLow);
+  TEST_ASSERT_FALSE(p.inputsActiveHigh);
+  TEST_ASSERT_FALSE(p.resetsStatefulInputs);
   // Its matrix is the strobed one, not IO_16_8_1's scan on the inputs.
   TEST_ASSERT_FALSE(p.has(kCapSwitchMatrix));
   // Signal outputs only: the inputs are not outputs here.

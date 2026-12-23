@@ -46,7 +46,7 @@ class StrobedSwitchMatrixLogic {
   // Forgets every switch and goes back to the defaults a board has before the
   // host configures it.
   void reset() {
-    activeLow = false;
+    activeLow = profile.returnsActiveLow;
     numRows = profile.maxReturns;
     memset(mapping, 0, sizeof(mapping));
     memset(candidate, 0, sizeof(candidate));
@@ -70,8 +70,6 @@ class StrobedSwitchMatrixLogic {
   void forgetCandidates() {
     memset(haveCandidate, 0, sizeof(haveCandidate));
   }
-
-  void setActiveLow(bool low) { activeLow = low; }
 
   // The number of returns a position is counted in: position = column * rows +
   // row. All sixteen returns are sampled whatever this is set to.
@@ -202,7 +200,7 @@ class StrobedSwitchMatrixLogic {
   }
 
  private:
-  ppuc::board::StrobedMatrixProfile profile = {0, 0, 0, {0}, 0, 0};
+  ppuc::board::StrobedMatrixProfile profile = {0, 0, 0, {0}, 0, 0, false};
   bool activeLow = false;
   bool registered = false;
   uint8_t numRows = 0;

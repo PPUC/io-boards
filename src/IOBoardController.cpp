@@ -252,9 +252,7 @@ void IOBoardController::handleSwitchMatrixConfig(ConfigEvent *event) {
   if (_strobedSwitchMatrix) {
     switch (event->key) {
       case CONFIG_TOPIC_ACTIVE_LOW:
-        if (event->value) {
-          _strobedSwitchMatrix->setActiveLow();
-        }
+        // The board's inputs decide that: StrobedMatrixProfile.
         break;
       case CONFIG_TOPIC_NUM_ROWS:
         rows = (uint8_t)event->value;

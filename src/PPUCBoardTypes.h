@@ -65,6 +65,7 @@ struct StrobedMatrixProfile {
   uint8_t strobePins[kMaxStrobes];  // GPIO per column, in connector order
   uint8_t returnsBasePin;
   uint8_t maxReturns;
+  bool returnsActiveLow;  // a closed switch pulls its return's GPIO low
 };
 
 // A lamp matrix: high-side columns by low-side rows, as on Out_8x10.
@@ -123,7 +124,7 @@ struct Profile {
   uint8_t ledPin = 0;
 
   SwitchMatrixProfile matrix = {0, 0, 0, 0};
-  StrobedMatrixProfile strobedMatrix = {0, 0, 0, {0}, 0, 0};
+  StrobedMatrixProfile strobedMatrix = {0, 0, 0, {0}, 0, 0, false};
   LampMatrixProfile lampMatrix = {0, 0, {0}, {0}};
 
   // A dedicated input reads high while its switch is closed. On most boards a
@@ -189,7 +190,7 @@ constexpr Profile kIo16_8_1 = {
     /*safeOffPins*/ kEightOutputs,
     /*ledPin*/ 29,
     /*matrix*/ {4, 8, 15, (1u << 4) | (1u << 8)},
-    /*strobedMatrix*/ {0, 0, 0, {0}, 0, 0},
+    /*strobedMatrix*/ {0, 0, 0, {0}, 0, 0, false},
     /*lampMatrix*/ {0, 0, {0}, {0}},
     /*inputsActiveHigh*/ false,
     /*resetsStatefulInputs*/ true,
@@ -218,7 +219,7 @@ constexpr Profile kOpto16 = {
     /*safeOffPins*/ 0,
     /*ledPin*/ 29,
     /*matrix*/ {0, 0, 0, 0},
-    /*strobedMatrix*/ {0, 0, 0, {0}, 0, 0},
+    /*strobedMatrix*/ {0, 0, 0, {0}, 0, 0, false},
     /*lampMatrix*/ {0, 0, {0}, {0}},
     /*inputsActiveHigh*/ true,
     /*resetsStatefulInputs*/ false,
@@ -232,6 +233,13 @@ constexpr Profile kOpto16 = {
 // to Out_8 on GPIO 19 - and skip GPIO 25, the on-board LED. Each one is an NPN
 // stage with a 1 k pull-up to 5 V, so a high GPIO pulls the line to ground:
 // the strobe is active-low on the connector and active-high on the pin.
+//
+// Each input is an LM339 behind a diode, 1 k to 5 V, and 100 R with 100 nF: a
+// switch to ground, or to a selected strobe, reads low, always. So the board
+// decides the polarity, not the configuration's activeLow. The 100 nF is what
+// a scan waits for: a return a closed switch held low is back above the
+// comparator's threshold 40 us after its strobe, 60 us with parts at their
+// limits (calculated, not measured). The returns are sampled after 80.
 //
 // It deliberately has no kCapSwitchMatrix. That is IO_16_8_1's 4-column scan
 // on the inputs, with different PIO programs; this board strobes its own
@@ -247,13 +255,13 @@ constexpr Profile kIo16x8Matrix = {
     /*ledPin*/ 29,
     /*matrix*/ {0, 0, 0, 0},
     /*strobedMatrix*/
-    {8, 19, 9, {27, 26, 24, 23, 22, 21, 20, 19}, 3, 16},
+    {8, 19, 9, {27, 26, 24, 23, 22, 21, 20, 19}, 3, 16, true},
     /*lampMatrix*/ {0, 0, {0}, {0}},
     /*inputsActiveHigh*/ false,
-    // Inherited from IO_16_8_1 when this board was added, and kept so its
-    // behaviour does not change unasked. Whether its inputs need it has not
-    // been checked against the schematic.
-    /*resetsStatefulInputs*/ true,
+    // Not IO_16_8_1's stateful inputs: GPIO 15-18 are comparator outputs here.
+    // The reset pulse would fight them, and with 10 k to 3.3 V an open input
+    // is still low from the pulse when the reader looks 15 ns later: closed.
+    /*resetsStatefulInputs*/ false,
 };
 
 // Out_8x10: 8 high-side by 10 low-side switches, for the lamp matrix of an
@@ -276,7 +284,7 @@ constexpr Profile kOut8x10 = {
     /*safeOffPins*/ pinRange(3, 12) | pinRange(17, 24),
     /*ledPin*/ 29,
     /*matrix*/ {0, 0, 0, 0},
-    /*strobedMatrix*/ {0, 0, 0, {0}, 0, 0},
+    /*strobedMatrix*/ {0, 0, 0, {0}, 0, 0, false},
     /*lampMatrix*/
     {8,
      10,

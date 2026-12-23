@@ -1329,9 +1329,45 @@ void TestStrobedMatrixEveryPosition() {
   CheckEveryPosition({"IO_16x8_matrix", 4, 8, false, "--pio all"}, "PIO mode");
 }
 
+// The board's inputs decide the polarity: activeLow changes nothing.
 void TestStrobedMatrixActiveLow() {
   CheckEveryPosition({"IO_16x8_matrix", 3, 8, true, "--pio all"},
-                     "PIO mode, active-low");
+                     "PIO mode, activeLow set");
+}
+
+// Without a matrix the inputs are plain switches, 13 to 16 among them.
+void TestMatrixBoardDirectInputs() {
+  Simulator sim("0:IO_16x8_matrix", "--pio all");
+  REQUIRE(sim.ok());
+  Host host(sim, 0);
+  std::vector<Config> config;
+  for (uint32_t pin : {3u, 14u, 15u, 18u}) {
+    config.push_back({0, CONFIG_TOPIC_SWITCHES, 0, CONFIG_TOPIC_PORT, pin});
+    config.push_back(
+        {0, CONFIG_TOPIC_SWITCHES, 1, CONFIG_TOPIC_NUMBER, 100 + pin});
+    config.push_back({0, CONFIG_TOPIC_SWITCHES, 2, CONFIG_TOPIC_DEBOUNCE_TIME, 2});
+    host.switches.push_back((uint16_t)(100 + pin));
+  }
+  config.push_back(
+      {0, CONFIG_TOPIC_SWITCH_CHAIN, 0, CONFIG_TOPIC_NEXT_BOARD, v2::kNoBoard});
+  host.coils = {1};
+  host.lamps = {1};
+  host.Restart();
+  REQUIRE(host.Configure(config));
+  CHECK(host.rejected == 0);
+  host.Start();
+  std::vector<uint8_t> last(1, 0);
+  auto see = [&](const std::vector<uint8_t>& bitmap) { last = bitmap; };
+  host.Run(300, see);
+  CHECK((last[0] & 0x0F) == 0);
+  for (uint16_t i = 0; i < 4; i++) {
+    sim.Switch(host.switches[i], true);
+    host.Run(100, see);
+    CHECK((last[0] & 0x0F) == (1 << i));
+    sim.Switch(host.switches[i], false);
+    host.Run(100, see);
+    CHECK((last[0] & 0x0F) == 0);
+  }
 }
 
 // Three corners of a rectangle closed: without diodes the fourth reads
@@ -1540,7 +1576,9 @@ int main(int argc, char** argv) {
       {"a slow reader does not slow the bus", TestASlowReaderDoesNotSlowTheBus},
       {"strobed matrix: every position, both modes",
        TestStrobedMatrixEveryPosition},
-      {"strobed matrix: active-low", TestStrobedMatrixActiveLow},
+      {"strobed matrix: the board decides the polarity",
+       TestStrobedMatrixActiveLow},
+      {"matrix board: direct inputs", TestMatrixBoardDirectInputs},
       {"strobed matrix: ghosting without diodes", TestStrobedMatrixGhosting},
       {"strobed matrix: back after the watchdog",
        TestStrobedMatrixComesBackAfterTheWatchdog},

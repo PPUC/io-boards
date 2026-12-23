@@ -94,8 +94,8 @@ class BoardPins : public PinModel {
         levels = level ? (levels | bit) : (levels & ~bit);
       }
     } else if (st.strobes && m_rows) {
-      // IO_16x8_matrix: a strobe is driven high; a return reaches the
-      // comparator as high, or low with activeLow.
+      // IO_16x8_matrix: a strobe is driven high; a closed switch pulls
+      // the return's comparator low.
       uint32_t selected = 0;
       for (uint8_t c = 0; c < st.strobes; c++) {
         const uint8_t pin = st.strobePins[c];
