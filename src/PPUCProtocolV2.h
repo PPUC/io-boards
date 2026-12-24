@@ -1084,7 +1084,9 @@ inline bool GiProgramIsAnimated(const GiProgram& program) {
 //   3..5  R, G, B
 //
 // Every LED of that lamp on the board takes it; a board without one ignores
-// the frame. A lamp number above 255 reaches no LED, as for the lamp state.
+// the frame. The number is the one
+// on the bus: boards keep lamp numbers in a byte, and the host gives lamps above
+// 255 free numbers there.
 // The color is the LED's whole color: a white channel is only ever in the
 // configured one.
 //
