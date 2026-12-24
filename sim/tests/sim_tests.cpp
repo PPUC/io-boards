@@ -374,6 +374,21 @@ class Host {
       if (coils[i] == number) v2::SetBitmapBit(m_coilBits, (uint16_t)i, on);
   }
 
+  void SetLamp(uint16_t number, bool on) {
+    for (size_t i = 0; i < lamps.size(); i++)
+      if (lamps[i] == number) v2::SetBitmapBit(m_lampBits, (uint16_t)i, on);
+  }
+
+  void SendLampColor(uint16_t lamp, uint32_t rgb) {
+    v2::LampColor color;
+    color.lamp = lamp;
+    color.configured = false;
+    color.rgb = rgb;
+    uint8_t frame[v2::kLampColorFrameBytes];
+    m_sim.Write(frame, v2::BuildLampColorFrame(frame, v2::kNoBoard, sequence++,
+                                               epoch, color));
+  }
+
   // One output frame with the poll token for the board, and its reply.
   // Returns the reply's switch bitmap when it sent one.
   bool Cycle(std::vector<uint8_t>* switchBitmap = nullptr) {
@@ -1304,6 +1319,135 @@ void TestHeldMatrixSwitchStartsItsEffectOnce() {
   CheckHeldMatrixSwitchStartsItsEffectOnce("IO_16_8_1");
 }
 
+// Every color a LED has shown, in order, from the first event after `from`.
+std::vector<std::string> LedColors(Simulator& sim, int led, size_t from) {
+  std::vector<std::string> colors;
+  const std::string key = std::to_string(led);
+  sim.WaitFor(
+      [&](const std::string& l) {
+        const std::string color =
+            Value(l, "ev") == "leds" ? Value(l, key.c_str()) : "";
+        if (!color.empty() && (colors.empty() || colors.back() != color))
+          colors.push_back(color);
+        return false;
+      },
+      100, from);
+  return colors;
+}
+
+std::string LastLedColor(Simulator& sim, int led) {
+  const auto colors = LedColors(sim, led, 0);
+  return colors.empty() ? "" : colors.back();
+}
+
+// What a channel at 255 is on the strip at brightness 255.
+const std::string kOn = "fe";
+
+// A string of three LEDs on GPIO 29: LED 0 follows lamps 101, 102 and 103 with
+// its red, green and blue, LED 1 lamp 102 alone (white), LED 2 the lamps
+// 103, 103 and 101.
+std::vector<Config> RgbLampsConfig(uint32_t heatUp, uint32_t afterGlow) {
+  std::vector<Config> config;
+  auto add = [&](uint8_t topic,
+                 const std::vector<std::pair<uint8_t, uint32_t>>& keys) {
+    uint8_t i = 0;
+    for (const auto& k : keys)
+      config.push_back({0, topic, i++, k.first, k.second});
+  };
+  const uint32_t kStrip = 29;
+  add(CONFIG_TOPIC_LED_STRING, {{CONFIG_TOPIC_PORT, kStrip},
+                                {CONFIG_TOPIC_TYPE, 0x52},  // NEO_GRB
+                                {CONFIG_TOPIC_BRIGHTNESS, 255},
+                                {CONFIG_TOPIC_AMOUNT_LEDS, 3},
+                                {CONFIG_TOPIC_AFTER_GLOW, afterGlow},
+                                {CONFIG_TOPIC_LIGHT_UP, heatUp}});
+  auto led = [&](uint32_t type, uint32_t number, uint32_t position) {
+    add(CONFIG_TOPIC_LAMPS, {{CONFIG_TOPIC_PORT, kStrip},
+                             {CONFIG_TOPIC_TYPE, type},
+                             {CONFIG_TOPIC_NUMBER, number},
+                             {CONFIG_TOPIC_LED_NUMBER, position},
+                             {CONFIG_TOPIC_COLOR, 0xFFFFFF}});
+  };
+  led(LED_TYPE_RGB_LAMPS, RgbLampsPack(101, 102, 103), 0);
+  led(LED_TYPE_LAMP, 102, 1);
+  led(LED_TYPE_RGB_LAMPS, RgbLampsPack(103, 103, 101), 2);
+  config.push_back(
+      {0, CONFIG_TOPIC_SWITCH_CHAIN, 0, CONFIG_TOPIC_NEXT_BOARD, v2::kNoBoard});
+  return config;
+}
+
+// Three lamps mix the color of one LED, in all eight ways.
+void TestThreeLampsMixAColor() {
+  Simulator sim("0:IO_16_8_1");
+  REQUIRE(sim.ok());
+  Host host(sim, 0);
+  host.coils = {1};
+  host.lamps = {101, 102, 103};
+  host.switches = {1};  // every domain needs a mapping
+  host.Restart();
+  REQUIRE(host.Configure(RgbLampsConfig(0, 0)));
+  CHECK(host.rejected == 0);
+  host.Start();
+  host.Run(100);
+  // Counted so that every step changes one lamp or more, and ends dark.
+  for (int mix : {1, 3, 2, 6, 7, 5, 4, 0}) {
+    host.SetLamp(101, mix & 1);
+    host.SetLamp(102, mix & 2);
+    host.SetLamp(103, mix & 4);
+    host.Run(120);
+    const std::string red = mix & 1 ? kOn : "00";
+    const std::string green = mix & 2 ? kOn : "00";
+    const std::string blue = mix & 4 ? kOn : "00";
+    CHECK(LastLedColor(sim, 0) == red + green + blue);
+    CHECK(LastLedColor(sim, 1) == green + green + green);
+    CHECK(LastLedColor(sim, 2) == blue + blue + red);
+  }
+
+  // The three lamps are the color: one the host sets for a lamp reaches the
+  // LED that has the lamp to itself, and no other.
+  host.SetLamp(102, true);
+  host.SendLampColor(102, 0x0000FF);
+  host.Run(120);
+  CHECK(LastLedColor(sim, 0) == "00" + kOn + "00");
+  CHECK(LastLedColor(sim, 1) == "0000" + kOn);
+}
+
+// Each channel heats up and glows after on its own: red fades out under a
+// green that is on.
+void TestChannelsGlowOnTheirOwn() {
+  Simulator sim("0:IO_16_8_1");
+  REQUIRE(sim.ok());
+  Host host(sim, 0);
+  host.coils = {1};
+  host.lamps = {101, 102, 103};
+  host.switches = {1};  // every domain needs a mapping
+  host.Restart();
+  REQUIRE(host.Configure(RgbLampsConfig(100, 400)));
+  CHECK(host.rejected == 0);
+  host.Start();
+  host.Run(100);
+  host.SetLamp(101, true);
+  host.SetLamp(102, true);
+  host.Run(400);
+  CHECK(LastLedColor(sim, 0) == kOn + kOn + "00");
+
+  const size_t mark = sim.Mark();
+  host.SetLamp(101, false);
+  host.Run(700);
+  const auto colors = LedColors(sim, 0, mark);
+  // Red comes down in steps, green stays full and blue dark in all of them.
+  CHECK(colors.size() > 5);
+  int last = 0xFF;
+  for (const std::string& color : colors) {
+    REQUIRE(color.size() == 6);
+    CHECK(color.substr(2) == kOn + "00");
+    const int red = (int)strtol(color.substr(0, 2).c_str(), nullptr, 16);
+    CHECK(red <= last);
+    last = red;
+  }
+  CHECK(last == 0);
+}
+
 // Every position in turn: pressed and released, each heard once, as itself.
 void CheckEveryPosition(const MatrixRun& run, const char* what) {
   std::vector<std::pair<int, bool>> steps;
@@ -1584,6 +1728,8 @@ int main(int argc, char** argv) {
        TestStrobedMatrixComesBackAfterTheWatchdog},
       {"a held matrix switch starts its effect once",
        TestHeldMatrixSwitchStartsItsEffectOnce},
+      {"three lamps mix the color of an LED", TestThreeLampsMixAColor},
+      {"the channels of an LED glow on their own", TestChannelsGlowOnTheirOwn},
       {"FIFO and PIO mode agree", TestFifoAndPioModesAgree},
       {"four-column matrix: every position", TestFourColumnMatrix},
       {"four-column matrix: FIFO and PIO mode agree",

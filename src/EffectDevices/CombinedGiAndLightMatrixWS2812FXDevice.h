@@ -114,15 +114,19 @@ struct LED {
   uint32_t heatUp;           // Heat up effect value
   uint32_t afterGlow;        // After glow effect value
   bool on;                   // last switched on rather than off
+  bool channel;    // one color channel of an LED that follows three lamps
+  uint32_t shown;  // what that channel shows now, dimmed
 
-  LED(uint8_t num, uint16_t pos, uint32_t col = 0)
+  LED(uint8_t num, uint16_t pos, uint32_t col = 0, bool isChannel = false)
       : number(num),
         position(pos),
         color(col),
         configuredColor(col),
         heatUp(0),
         afterGlow(0),
-        on(false) {}
+        on(false),
+        channel(isChannel),
+        shown(0) {}
 };
 
 class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
@@ -163,6 +167,24 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
     rebuildLightMatrixIndex();
   }
 
+  // An LED that follows three lamps (LED_TYPE_RGB_LAMPS). Each channel lights
+  // from its own lamp and heats up and glows after on its own.
+  void assignLedToRgbLamps(uint32_t packedNumbers, uint16_t led,
+                           uint32_t color) {
+    size_t first = 0;
+    while (first < channelLEDs.size() && channelLEDs[first].position != led) {
+      first += 3;
+    }
+    if (first == channelLEDs.size()) {
+      channelLEDs.resize(first + 3, LED(0, led, 0, true));
+    }
+    for (uint8_t i = 0; i < 3; i++) {
+      channelLEDs[first + i] = LED(RgbLampsNumber(packedNumbers, i), led,
+                                   color & (0xFF0000u >> (8 * i)), true);
+    }
+    rebuildChannelIndex();
+  }
+
   void assignLedToFlasher(uint8_t number, int16_t led, uint32_t color = 0) {
     updateOrAppendLed(flasherLEDs, number, led, color);
     rebuildFlasherIndex();
@@ -178,6 +200,12 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
   std::vector<LED*> getLightMatrixLEDsByNumber(uint8_t number) {
     auto it = lightMatrixIndex.find(number);
     if (it != lightMatrixIndex.end()) return it->second;
+    return {};
+  }
+
+  std::vector<LED*> getChannelLEDsByNumber(uint8_t number) {
+    auto it = channelIndex.find(number);
+    if (it != channelIndex.end()) return it->second;
     return {};
   }
 
@@ -204,6 +232,11 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
         result.push_back(&led);  // Use &led to get the pointer
       }
     }
+    for (auto& led : channelLEDs) {
+      if (led.heatUp > 0 || led.afterGlow > 0) {
+        result.push_back(&led);
+      }
+    }
     for (auto& led : getFlasherLEDs()) {
       if (led.heatUp > 0 || led.afterGlow > 0) {
         result.push_back(&led);  // Use &led to get the pointer
@@ -227,7 +260,8 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
   void updateGiPrograms();
   // The color of a lamp's LEDs, see ppuc::v2::kAdminLampColor: rgb
   // (0x00RRGGBB), or their configured color again. A lit LED is repainted at
-  // once; one heating up or glowing after takes it on its next step.
+  // once; one heating up or glowing after takes it on its next step. An LED
+  // that follows three lamps is not touched: they are its color.
   void setLampColor(uint8_t number, uint32_t rgb, bool configured);
   void setHeatUp();
   void setAfterGlow();
@@ -241,12 +275,15 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
   std::vector<LED> giLEDs;
   std::vector<LED> lightMatrixLEDs;
   std::vector<LED> flasherLEDs;
+  // Three in a row per LED: its red, green and blue.
+  std::vector<LED> channelLEDs;
   EventDispatcher* eventDispatcher = nullptr;
 
   // Indexes for fast lookup by number
   std::unordered_map<uint8_t, std::vector<LED*>> giIndex;
   std::unordered_map<uint8_t, std::vector<LED*>> lightMatrixIndex;
   std::unordered_map<uint8_t, std::vector<LED*>> flasherIndex;
+  std::unordered_map<uint8_t, std::vector<LED*>> channelIndex;
 
   uint8_t sourceGIBrightness[NUM_GI_STRINGS] = {0};
   uint8_t targetGIBrightness[NUM_GI_STRINGS] = {0};
@@ -270,6 +307,8 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
   }
 
   void intializeNewLEDState(LED* led, bool on);
+  // Puts a color on the LED. A channel changes its part only.
+  void paint(LED* led, uint32_t color);
   void updateOrAppendLed(std::vector<LED>& leds, uint8_t number, uint16_t led,
                          uint32_t color) {
     auto existing =
@@ -295,6 +334,13 @@ class CombinedGiAndLightMatrixWS2812FXDevice : public WS2812FXDevice,
     lightMatrixIndex.clear();
     for (auto& led : lightMatrixLEDs) {
       lightMatrixIndex[led.number].push_back(&led);
+    }
+  }
+
+  void rebuildChannelIndex() {
+    channelIndex.clear();
+    for (auto& led : channelLEDs) {
+      channelIndex[led.number].push_back(&led);
     }
   }
 

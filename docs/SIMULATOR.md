@@ -304,7 +304,7 @@ simulator saw them, to link a switch to the outputs that followed), `t`
 | `switch` | a switch the simulator was told to close or open, before the board sees it: `number`, `closed`, and its input `pin` or matrix `position` |
 | `pin` | an output changed: `pin`, `value` of `range`, and `role` and `number` when configured; `onMs`, the measured pulse length, when it goes off |
 | `leds` | a WS2812 string changed: `pin`, `count`, `pixels` as `{"index":"rrggbb"}` (8 digits with white); at most 50 times a second, the whole string after a subscribe |
-| `lamp` | a lamp of an `Out_8x10` lamp matrix, `number` and `on` |
+| `lamp` | a lamp of an `Out_8x10` lamp matrix, `number` and `on`. The number is the board's: for a lamp above 255 the one libppuc gave it on the bus |
 | `bus` | once a second: `hostBytesPerSec`, `boardBytesPerSec`, `wireLoad`, `outputFramesPerSec`, `chainUs`, `chainUsMax`, `collisions` |
 | `host` | the host connected to the bus or left it |
 | `frame` | only after `{"cmd":"frames","on":true}`: a frame crossed the wire, see below |

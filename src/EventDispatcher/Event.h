@@ -207,6 +207,22 @@ inline uint32_t GiProgramPackHeader(uint8_t effect, uint8_t colorCount,
 #define LED_TYPE_GI 1       // GI
 #define LED_TYPE_FLASHER 2  // Flasher
 #define LED_TYPE_LAMP 3     // Lamp
+// An LED that follows three lamps, one each for its red, green and blue (an RGB
+// insert of a Stern SAM), since 0.5.16. Under CONFIG_TOPIC_LAMPS like the other
+// types, but CONFIG_TOPIC_NUMBER carries the three numbers (RgbLampsPack) and
+// CONFIG_TOPIC_COLOR what each channel shows while its lamp is on, usually
+// 0xFFFFFF. Older firmware ignores the type: the LED stays dark.
+#define LED_TYPE_RGB_LAMPS 4
+
+inline uint32_t RgbLampsPack(uint8_t red, uint8_t green, uint8_t blue) {
+  return static_cast<uint32_t>(red) | (static_cast<uint32_t>(green) << 8) |
+         (static_cast<uint32_t>(blue) << 16);
+}
+
+// The lamp of one channel: 0 red, 1 green, 2 blue.
+inline uint8_t RgbLampsNumber(uint32_t packed, uint8_t channel) {
+  return static_cast<uint8_t>(packed >> (8 * channel));
+}
 
 #define PWM_EFFECT_SINE 1
 #define PWM_EFFECT_RAMP_DOWN_STOP 2

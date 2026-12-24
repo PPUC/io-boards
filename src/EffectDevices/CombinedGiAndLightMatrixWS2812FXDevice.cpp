@@ -10,6 +10,13 @@ void CombinedGiAndLightMatrixWS2812FXDevice::off() {
   // No stop. Just reset to quit effects and return to standard GI and Light
   // Matrix operation.
   reset();
+  // The strip is dark now, so no channel may bring its old part back when
+  // another one of its LED changes.
+  for (auto& led : channelLEDs) {
+    led.shown = 0;
+    led.heatUp = 0;
+    led.afterGlow = 0;
+  }
 }
 
 void CombinedGiAndLightMatrixWS2812FXDevice::handleEvent(Event* event) {
@@ -76,6 +83,9 @@ void CombinedGiAndLightMatrixWS2812FXDevice::handleEvent(Event* event) {
       for (auto& led : getLightMatrixLEDsByNumber(number)) {
         intializeNewLEDState(led, on);
       }
+      for (auto& led : getChannelLEDsByNumber(number)) {
+        intializeNewLEDState(led, on);
+      }
     } else if (event->sourceId == EVENT_SOURCE_SOLENOID) {
       uint8_t number = event->eventId;
       bool on = (bool)event->value;
@@ -86,15 +96,24 @@ void CombinedGiAndLightMatrixWS2812FXDevice::handleEvent(Event* event) {
   }
 }
 
+void CombinedGiAndLightMatrixWS2812FXDevice::paint(LED* led, uint32_t color) {
+  if (led->channel) {
+    led->shown = color;
+    const size_t first = (led - channelLEDs.data()) / 3 * 3;
+    color = channelLEDs[first].shown | channelLEDs[first + 1].shown |
+            channelLEDs[first + 2].shown;
+  }
+  ws2812FX->setPixelColor(led->position, color);
+  needsShow = true;
+}
+
 void CombinedGiAndLightMatrixWS2812FXDevice::intializeNewLEDState(LED* led,
                                                                   bool on) {
   led->on = on;
   if (on && msHeatUp == 0) {
-    ws2812FX->setPixelColor(led->position, led->color);
-    needsShow = true;
+    paint(led, led->color);
   } else if (!on && msAfterGlow == 0) {
-    ws2812FX->setPixelColor(led->position, RGBW_BLACK);
-    needsShow = true;
+    paint(led, RGBW_BLACK);
   } else if (on) {
     if (led->heatUp == 0 && led->afterGlow == 0) {
       led->heatUp = millis();
@@ -182,8 +201,7 @@ void CombinedGiAndLightMatrixWS2812FXDevice::updateAfterGlow() {
     if (led->heatUp > 0) {
       if ((millis() - led->heatUp) >= msHeatUp) {
         led->heatUp = 0;
-        ws2812FX->setPixelColor(led->position, led->color);
-        needsShow = true;
+        paint(led, led->color);
       } else {
         glowBrightness =
             wavePWMHeatUp->getExponentialValue(millis() - led->heatUp);
@@ -191,8 +209,7 @@ void CombinedGiAndLightMatrixWS2812FXDevice::updateAfterGlow() {
     } else if (led->afterGlow > 0) {
       if ((millis() - led->afterGlow) >= msAfterGlow) {
         led->afterGlow = 0;
-        ws2812FX->setPixelColor(led->position, RGBW_BLACK);
-        needsShow = true;
+        paint(led, RGBW_BLACK);
       } else {
         glowBrightness = wavePWMAfterGlow->getExponentialValue(
             millis() - led->afterGlow + msAfterGlow);
@@ -200,9 +217,7 @@ void CombinedGiAndLightMatrixWS2812FXDevice::updateAfterGlow() {
     }
 
     if (led->heatUp > 0 || led->afterGlow > 0) {
-      ws2812FX->setPixelColor(led->position,
-                              getDimmedPixelColor(led->color, glowBrightness));
-      needsShow = true;
+      paint(led, getDimmedPixelColor(led->color, glowBrightness));
     }
   }
 }

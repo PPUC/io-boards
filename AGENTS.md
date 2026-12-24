@@ -200,6 +200,36 @@ the lamp shows it whenever the output frame has it on, heat-up, afterglow and
 host-driven blinks included. A lit LED is repainted at once. A restart drops it
 with the configuration. Layout pinned by the conformance suite.
 
+### LEDs that follow three lamps
+
+Since 0.5.16, for the RGB inserts of a Stern SAM: the ROM has a lamp number for
+each of red, green and blue.
+
+- **Configuration, no new frame.** `LED_TYPE_RGB_LAMPS` under
+  `CONFIG_TOPIC_LAMPS`, with the three lamp numbers packed into the one
+  `CONFIG_TOPIC_NUMBER` value (`RgbLampsPack()` in `Event.h`). An LED takes the
+  same five config frames as any other. `CONFIG_TOPIC_COLOR` is what each
+  channel shows while its lamp is on; libppuc sends `FFFFFF`.
+- **Older firmware** ignores the unknown type. The LED stays dark and nothing
+  else changes.
+- **Rendering.** `CombinedGiAndLightMatrixWS2812FXDevice` keeps three `LED`
+  entries in a row in `channelLEDs`, one per channel. Each has its own heat-up
+  and afterglow, so red fades out while green heats up. `paint()` puts the three
+  together. It uses what each channel last showed (`LED::shown`) and not
+  `getPixelColor()`, which loses bits to the strip's brightness.
+- **`kAdminLampColor` does not reach them.** The three lamps are the color. An
+  LED that has one of these lamps to itself still takes it.
+
+Covered by `sim_tests` ("three lamps mix the color of an LED", "the channels of
+an LED glow on their own").
+
+### Lamp numbers are one byte
+
+The LED, matrix and PWM code keeps lamp numbers in a byte. For a lamp above 255
+(a Star Trek LE has them up to 339) libppuc sends a free number below 256, in
+the mapping frame and in every config value alike. A board, the simulator's
+events and a bus trace show that number, not PinMAME's.
+
 Flags: `kFlagKeyframe = 0x10`, `kFlagDelta = 0x20`, `kFlagError = 0x80`.
 `kFlagDelta` is defined but unused — all state transfer is full-snapshot.
 

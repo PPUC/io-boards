@@ -552,6 +552,11 @@ void EffectsController::handleEvent(ConfigEvent *event) {
                       ->assignLedToLightMatrix(
                           config_values[2], config_values[3], config_payload);
                   break;
+                case LED_TYPE_RGB_LAMPS:
+                  ((CombinedGiAndLightMatrixWS2812FXDevice *)ws2812FXDevices[0])
+                      ->assignLedToRgbLamps(config_values[2], config_values[3],
+                                            config_payload);
+                  break;
                 case LED_TYPE_FLASHER:
                   ((CombinedGiAndLightMatrixWS2812FXDevice *)ws2812FXDevices[0])
                       ->assignLedToFlasher(config_values[2], config_values[3],
