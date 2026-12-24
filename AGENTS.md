@@ -200,6 +200,17 @@ the lamp shows it whenever the output frame has it on, heat-up, afterglow and
 host-driven blinks included. A lit LED is repainted at once. A restart drops it
 with the configuration. Layout pinned by the conformance suite.
 
+### Lamps on a single output
+
+A `CONFIG_TOPIC_PWM` of type lamp follows the lamp's bit and the high-power
+gates (game-on, coin door, stopping the board), nothing else. `PwmDevices`
+never sets `activated[]` for it: pulse times, hold power, stop switches and the
+cool-down all start from that, and none of them is for a lamp. Before 0.5.17
+switching it off was conditional on `activated[]`, so on `IO_16_8_1` and
+`IO_16x8_matrix` such a lamp stayed on until a gate cut it. `Out_8x10` drives
+its lamps from `LampMatrix` and was not affected. Covered by
+`test/test_lamp_output` and by `sim_tests` on all three boards.
+
 ### LEDs that follow three lamps
 
 Since 0.5.16, for the RGB inserts of a Stern SAM: the ROM has a lamp number for

@@ -400,7 +400,7 @@ finds `ppuc-scoreboard-preview`.
   the decoded frames on the wire (a config frame, its ack, a damaged frame,
   an output frame), a switch reaching the host, debounce swallowing a glitch, `maxPulseTime`
   ending a held coil, `minPulseTime` outlasting a short request, a sling's
-  kick and cool-down, the watchdog, a reset frame rebooting a board, two
+  kick and cool-down, a lamp on a single output going on and off, the watchdog, a reset frame rebooting a board, two
   boards sharing the switch chain at 250 output frames a second; and the
   strobed matrix in both modes - every position arriving as itself exactly
   once, with `activeLow` set or not, a ghost without diodes, FIFO and PIO mode hearing the
@@ -444,6 +444,10 @@ Found with the simulator. None is open.
 
 Fixed:
 
+- **A lamp on a single output never went off** (found and fixed 2026-12-24),
+  on `IO_16_8_1` and `IO_16x8_matrix`. `PwmDevices` switched it off only if it
+  had noted when the lamp went on, which it does for coils alone. The lamp
+  stayed on until game-on dropped or the coin door opened.
 - **IO_16x8_matrix went blind after the watchdog** (found and fixed
   2026-12-23). The watchdog drives the strobes low as plain GPIO, and the scan
   did not take them back: every switch read open until the next refresh, or for

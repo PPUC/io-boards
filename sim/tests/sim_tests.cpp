@@ -741,6 +741,68 @@ void TestMinPulseTimeOutlastsAShortRequest() {
   CHECK(onMs <= 40);
 }
 
+// A lamp on a single output follows the host: on, and off again. No pulse
+// limit may touch it in between. The boards with PWM outputs report the pin,
+// Out_8x10, whose outputs a PIO program drives, the lamp.
+void CheckLampOnASingleOutput(const std::string& boardType, uint8_t port,
+                              bool reportsPin) {
+  constexpr uint16_t kLamp = 40;
+  Simulator sim("0:" + boardType);
+  REQUIRE(sim.ok());
+  Host host(sim, 0);
+  host.coils = {1};
+  host.lamps = {kLamp};
+  host.switches = {1};  // every domain needs a mapping
+  std::vector<Config> config = {
+      {0, CONFIG_TOPIC_COIN_DOOR_CLOSED_SWITCH, 0, CONFIG_TOPIC_NUMBER, 0},
+      {0, CONFIG_TOPIC_GAME_ON_SOLENOID, 0, CONFIG_TOPIC_NUMBER, 0},
+  };
+  const std::vector<std::pair<uint8_t, uint32_t>> keys = {
+      {CONFIG_TOPIC_PORT, port},
+      {CONFIG_TOPIC_NUMBER, kLamp},
+      {CONFIG_TOPIC_POWER, 255},
+      {CONFIG_TOPIC_TYPE, PWM_TYPE_LAMP},
+  };
+  uint8_t index = 0;
+  for (const auto& k : keys)
+    config.push_back({0, CONFIG_TOPIC_PWM, index++, k.first, k.second});
+  config.push_back(
+      {0, CONFIG_TOPIC_SWITCH_CHAIN, 0, CONFIG_TOPIC_NEXT_BOARD, v2::kNoBoard});
+  host.Restart();
+  REQUIRE(host.Configure(config));
+  CHECK(host.rejected == 0);
+  host.Start();
+  host.Run(200);
+
+  auto lampIs = [&](bool on) {
+    return [&, on](const std::string& l) {
+      if (reportsPin)
+        return IsPin(l, 0, port) && Value(l, "value") == (on ? "255" : "0");
+      return Value(l, "ev") == "lamp" &&
+             Value(l, "number") == std::to_string(kLamp) &&
+             Value(l, "on") == (on ? "true" : "false");
+    };
+  };
+  // Twice: a lamp that went off has to come on again.
+  for (int round = 0; round < 2; round++) {
+    size_t mark = sim.Mark();
+    host.SetLamp(kLamp, true);
+    host.Run(600);
+    CHECK(!sim.WaitFor(lampIs(true), 200, mark).empty());
+    CHECK(sim.WaitFor(lampIs(false), 50, mark).empty());
+    mark = sim.Mark();
+    host.SetLamp(kLamp, false);
+    host.Run(200);
+    CHECK(!sim.WaitFor(lampIs(false), 200, mark).empty());
+  }
+}
+
+void TestLampOnASingleOutput() {
+  CheckLampOnASingleOutput("IO_16_8_1", 20, true);
+  CheckLampOnASingleOutput("IO_16x8_matrix", 20, true);
+  CheckLampOnASingleOutput("Out_8x10", 3, false);
+}
+
 void TestSlingKicksAndCoolsDown() {
   Simulator sim("0:IO_16_8_1");
   REQUIRE(sim.ok());
@@ -1709,6 +1771,7 @@ int main(int argc, char** argv) {
       {"maxPulseTime ends a held coil", TestMaxPulseTimeEndsAHeldCoil},
       {"minPulseTime outlasts a short request",
        TestMinPulseTimeOutlastsAShortRequest},
+      {"a lamp on a single output goes on and off", TestLampOnASingleOutput},
       {"a sling kicks and cools down", TestSlingKicksAndCoolsDown},
       {"the watchdog cuts outputs when the host goes quiet",
        TestWatchdogCutsOutputsWhenTheHostGoesQuiet},

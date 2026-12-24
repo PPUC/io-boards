@@ -912,11 +912,9 @@ void PwmDevices::handleEvent(Event *event) {
       case EVENT_SOURCE_LIGHT:
         for (byte i = 0; i < last; i++) {
           if (type[i] == PWM_TYPE_LAMP && number[i] == (byte)event->eventId) {
-            if (event->value) {
-              analogWrite(port[i], power[i]);
-            } else if (activated[i]) {
-              analogWrite(port[i], 0);
-            }
+            // A lamp never sets activated[]: everything that bounds a coil
+            // starts from it, and update() would apply it to the lamp too.
+            analogWrite(port[i], event->value ? power[i] : 0);
           }
         }
         break;
