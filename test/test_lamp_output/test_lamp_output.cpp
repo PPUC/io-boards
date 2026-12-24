@@ -133,12 +133,56 @@ void test_a_lamp_cleared_behind_the_open_door_stays_off(void) {
   TEST_ASSERT_EQUAL_INT(0, Value());
 }
 
-void test_game_on_dropping_cuts_it(void) {
+void test_it_works_while_no_game_runs(void) {
+  // The start button blinks in attract mode.
+  g_pwm->registerLamp(kLampPort, kLampNumber, kPower);
+  Send(EVENT_RUN, 1, true);
+  Switch(kCoinDoor, true);
+  for (int i = 0; i < 2; i++) {
+    Lamp(true);
+    TEST_ASSERT_EQUAL_INT(kPower, Value());
+    Lamp(false);
+    TEST_ASSERT_EQUAL_INT(0, Value());
+  }
+}
+
+void test_game_on_does_not_touch_it(void) {
   g_pwm->registerLamp(kLampPort, kLampNumber, kPower);
   Play();
   Lamp(true);
   GameOn(false);
+  TEST_ASSERT_EQUAL_INT(kPower, Value());
+  GameOn(true);
+  TEST_ASSERT_EQUAL_INT(kPower, Value());
+  GameOn(false);
+  Lamp(false);
   TEST_ASSERT_EQUAL_INT(0, Value());
+}
+
+void test_the_coin_door_gates_it_while_no_game_runs(void) {
+  g_pwm->registerLamp(kLampPort, kLampNumber, kPower);
+  Send(EVENT_RUN, 1, true);
+  // Asked for before the door switch has reported.
+  Lamp(true);
+  TEST_ASSERT_EQUAL_INT(0, Value());
+  Switch(kCoinDoor, true);
+  TEST_ASSERT_EQUAL_INT(kPower, Value());
+  Switch(kCoinDoor, false);
+  TEST_ASSERT_EQUAL_INT(0, Value());
+  Switch(kCoinDoor, true);
+  TEST_ASSERT_EQUAL_INT(kPower, Value());
+}
+
+void test_a_coil_still_waits_for_game_on(void) {
+  g_pwm->registerSolenoid(kLampPort + 1, 7, 255, 0, 0, 0, 0, 0, 0, 0,
+                          PWM_TYPE_SOLENOID, false, false, 0);
+  Send(EVENT_RUN, 1, true);
+  Switch(kCoinDoor, true);
+  Send(EVENT_SOURCE_SOLENOID, 7, true);
+  TEST_ASSERT_EQUAL_INT(0, stubs::AnalogValue(kLampPort + 1));
+  // Nor does a lamp of the coil's number fire it.
+  Send(EVENT_SOURCE_LIGHT, 7, true);
+  TEST_ASSERT_EQUAL_INT(0, stubs::AnalogValue(kLampPort + 1));
 }
 
 void test_stopping_the_board_and_off_cut_it(void) {
@@ -160,7 +204,10 @@ int main(int, char**) {
   RUN_TEST(test_nothing_that_bounds_a_coil_bounds_the_lamp);
   RUN_TEST(test_the_coin_door_cuts_it_and_brings_it_back);
   RUN_TEST(test_a_lamp_cleared_behind_the_open_door_stays_off);
-  RUN_TEST(test_game_on_dropping_cuts_it);
+  RUN_TEST(test_it_works_while_no_game_runs);
+  RUN_TEST(test_game_on_does_not_touch_it);
+  RUN_TEST(test_the_coin_door_gates_it_while_no_game_runs);
+  RUN_TEST(test_a_coil_still_waits_for_game_on);
   RUN_TEST(test_stopping_the_board_and_off_cut_it);
   return UNITY_END();
 }

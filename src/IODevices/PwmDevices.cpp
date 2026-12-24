@@ -573,7 +573,7 @@ void PwmDevices::restoreRomOutputs() {
       continue;
     }
     if (type[i] == PWM_TYPE_LAMP) {
-      if (highPowerAvailable()) {
+      if (exemptAvailable) {
         analogWrite(port[i], power[i]);
       }
       continue;
@@ -892,6 +892,17 @@ void PwmDevices::handleEvent(Event *event) {
     }
   }
 
+  // Lamps do not wait for game-on: the start button is lit while no game runs.
+  if (event->sourceId == EVENT_SOURCE_LIGHT && gameOnExemptAvailable()) {
+    for (byte i = 0; i < last; i++) {
+      if (type[i] == PWM_TYPE_LAMP && number[i] == (byte)event->eventId) {
+        // A lamp never sets activated[]: everything that bounds a coil
+        // starts from it, and update() would apply it to the lamp too.
+        analogWrite(port[i], event->value ? power[i] : 0);
+      }
+    }
+  }
+
   if (powerOn && coinDoorClosed) {
     switch (event->sourceId) {
       case EVENT_SOURCE_SOLENOID:
@@ -905,16 +916,6 @@ void PwmDevices::handleEvent(Event *event) {
                type[i] == PWM_TYPE_MOTOR) &&
               number[i] == (byte)event->eventId) {
             updateSolenoidOrFlasher((bool)event->value, i);
-          }
-        }
-        break;
-
-      case EVENT_SOURCE_LIGHT:
-        for (byte i = 0; i < last; i++) {
-          if (type[i] == PWM_TYPE_LAMP && number[i] == (byte)event->eventId) {
-            // A lamp never sets activated[]: everything that bounds a coil
-            // starts from it, and update() would apply it to the lamp too.
-            analogWrite(port[i], event->value ? power[i] : 0);
           }
         }
         break;
@@ -939,7 +940,7 @@ void PwmDevices::handleEvent(Event *event) {
       // the ROM next switched game-on - in a game, the next ball.
       for (byte i = 0; i < last; i++) {
         // A game ending must not stop what the ROM is still running.
-        if (ignoreGameOn[i] && exemptAvailable) {
+        if ((ignoreGameOn[i] || type[i] == PWM_TYPE_LAMP) && exemptAvailable) {
           continue;
         }
         // Nor does it end the board's flippers: a drained ball, a resync.

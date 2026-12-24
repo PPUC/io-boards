@@ -123,10 +123,10 @@ class HighPowerOffAware : public EventListener {
     tiltToggled = false;
   }
 
-  // High power in general: coils, flashers, lamps.
+  // High power in general: coils and flashers.
   bool highPowerAvailable() const { return powerOn && coinDoorClosed; }
 
-  // Outputs configured to ignore the game-on solenoid. Only that one gate is
+  // Lamps, and outputs configured to ignore game-on. Only that one gate is
   // lifted: opening the coin door or stopping the board still cuts them.
   bool gameOnExemptAvailable() const { return running && coinDoorClosed; }
 

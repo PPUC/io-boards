@@ -447,7 +447,9 @@ Fixed:
 - **A lamp on a single output never went off** (found and fixed 2026-12-24),
   on `IO_16_8_1` and `IO_16x8_matrix`. `PwmDevices` switched it off only if it
   had noted when the lamp went on, which it does for coils alone. The lamp
-  stayed on until game-on dropped or the coin door opened.
+  stayed on until game-on dropped or the coin door opened. It also stayed dark
+  while game-on was off, so a start button had no light in attract mode; since
+  0.5.18 only the coin door and stopping the board gate a lamp.
 - **IO_16x8_matrix went blind after the watchdog** (found and fixed
   2026-12-23). The watchdog drives the strobes low as plain GPIO, and the scan
   did not take them back: every switch read open until the next refresh, or for

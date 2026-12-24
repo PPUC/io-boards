@@ -755,7 +755,8 @@ void CheckLampOnASingleOutput(const std::string& boardType, uint8_t port,
   host.switches = {1};  // every domain needs a mapping
   std::vector<Config> config = {
       {0, CONFIG_TOPIC_COIN_DOOR_CLOSED_SWITCH, 0, CONFIG_TOPIC_NUMBER, 0},
-      {0, CONFIG_TOPIC_GAME_ON_SOLENOID, 0, CONFIG_TOPIC_NUMBER, 0},
+      // Never switched on: the start button is lit while no game runs.
+      {0, CONFIG_TOPIC_GAME_ON_SOLENOID, 0, CONFIG_TOPIC_NUMBER, 31},
   };
   const std::vector<std::pair<uint8_t, uint32_t>> keys = {
       {CONFIG_TOPIC_PORT, port},

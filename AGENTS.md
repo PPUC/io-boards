@@ -202,8 +202,9 @@ with the configuration. Layout pinned by the conformance suite.
 
 ### Lamps on a single output
 
-A `CONFIG_TOPIC_PWM` of type lamp follows the lamp's bit and the high-power
-gates (game-on, coin door, stopping the board), nothing else. `PwmDevices`
+A `CONFIG_TOPIC_PWM` of type lamp follows the lamp's bit, the coin door and
+stopping the board, nothing else. Since 0.5.18 it does not wait for game-on: the
+start button is lit while no game runs. `PwmDevices`
 never sets `activated[]` for it: pulse times, hold power, stop switches and the
 cool-down all start from that, and none of them is for a lamp. Before 0.5.17
 switching it off was conditional on `activated[]`, so on `IO_16_8_1` and
@@ -473,7 +474,8 @@ because it does not drive anything by itself. Covered by `test/test_motor_scale`
 
 ### Game-on
 
-While the game-on solenoid is off, the board discards every coil command. On a
+While the game-on solenoid is off, the board discards every coil command, but
+no lamp (see "Lamps on a single output"). On a
 WPC Fliptronic machine that solenoid is PinMAME's fast-flip flag, which only
 says flippers are enabled; the ROM still drives other outputs with no game
 running. Dirty Harry searches for its gun at boot and waits for the result.
